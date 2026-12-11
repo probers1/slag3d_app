@@ -32,34 +32,37 @@ pub async fn get_models(
     let conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
 
     // Build WHERE clause and owned params
-    let mut where_clauses: Vec<&str> = vec![];
+    let mut where_clauses: Vec<String> = vec![];
     let mut params_list: Vec<String> = Vec::new();
 
     if let Some(ref s) = search {
-        where_clauses.push("(m.title LIKE ? OR m.description LIKE ?)");
+        where_clauses.push("(m.title LIKE ? OR m.description LIKE ?)".to_string());
         let sp = format!("%{}%", s);
         params_list.push(sp.clone());
         params_list.push(sp);
     }
 
-    // tag may be a comma-separated list; a model matches only when it has
-    // every requested tag (AND semantics).
+    // tag may be a comma-separated list; a model matches when it has ANY of
+    // the requested tags (OR semantics).
     if let Some(ref t) = tag {
         let names: Vec<String> = t.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
-        for name in names {
-            where_clauses.push("EXISTS (SELECT 1 FROM model_tags mt JOIN tags tg ON tg.id = mt.tag_id WHERE mt.model_id = m.id AND tg.name = ?)");
-            params_list.push(name);
+        if !names.is_empty() {
+            let placeholders = vec!["?"; names.len()].join(", ");
+            where_clauses.push(format!(
+                "EXISTS (SELECT 1 FROM model_tags mt JOIN tags tg ON tg.id = mt.tag_id WHERE mt.model_id = m.id AND tg.name IN ({placeholders}))"
+            ));
+            params_list.extend(names);
         }
     }
 
     if let Some(ref c) = collection_id {
-        where_clauses.push("EXISTS (SELECT 1 FROM collection_models cm WHERE cm.collection_id = ? AND cm.model_id = m.id)");
+        where_clauses.push("EXISTS (SELECT 1 FROM collection_models cm WHERE cm.collection_id = ? AND cm.model_id = m.id)".to_string());
         params_list.push(c.clone());
     }
 
     if let Some(ref f) = filter {
         if f == "favorites" {
-            where_clauses.push("EXISTS (SELECT 1 FROM favorites fav WHERE fav.user_id = ? AND fav.model_id = m.id)");
+            where_clauses.push("EXISTS (SELECT 1 FROM favorites fav WHERE fav.user_id = ? AND fav.model_id = m.id)".to_string());
             params_list.push(DEFAULT_USER_ID.to_string());
         }
     }
