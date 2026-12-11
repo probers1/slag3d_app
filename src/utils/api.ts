@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { appDataDir } from '@tauri-apps/api/path';
-import { BackupInfo } from '../types';
+import { BackupInfo, FolderImportResult } from '../types';
 
 // Detect if running inside Tauri at runtime
 const isTauri = typeof window !== 'undefined' && ('__TAURI__' in window || '__TAURI_INTERNALS__' in window);
@@ -182,6 +182,19 @@ export async function pickFiles(multiple = true, filters?: string[]) {
   });
   if (!res) return [];
   return Array.isArray(res) ? res : [res];
+}
+
+export async function pickFolder() {
+  const res = await openDialog({ multiple: false, directory: true });
+  return typeof res === 'string' ? res : null;
+}
+
+export async function apiImportFolder(folderPath: string, tags?: string, collectionId?: string): Promise<FolderImportResult> {
+  return await invoke<FolderImportResult>('import_folder', {
+    folderPath,
+    tags: tags || null,
+    collectionId: collectionId || null,
+  });
 }
 
 export async function apiInitDb() {

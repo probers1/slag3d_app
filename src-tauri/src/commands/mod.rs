@@ -84,3 +84,15 @@ pub struct TagItem {
     pub name: String,
     pub count: u32,
 }
+
+#[derive(Debug, Serialize)]
+pub struct FolderImportResult {
+    pub imported: u32,
+    pub skipped: Vec<SkippedEntry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkippedEntry {
+    pub name: String,
+    pub reason: String,
+}

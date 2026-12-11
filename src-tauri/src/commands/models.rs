@@ -1,5 +1,6 @@
 use crate::commands::{
     ModelDetail, ModelFile, ModelItem, PaginatedModels, CollectionRef,
+    FolderImportResult, SkippedEntry,
 };
 use crate::db::schema::DEFAULT_USER_ID;
 use crate::errors::AppError;
@@ -242,8 +243,10 @@ pub async fn get_model_detail(
     })
 }
 
-#[tauri::command]
-pub async fn import_models(
+/// Shared import path: copy/extract the given files into a fresh model
+/// directory and commit all rows in one transaction. Used by both
+/// `import_models` and `import_folder`.
+async fn import_model_from_files(
     app: AppHandle,
     file_paths: Vec<String>,
     title: Option<String>,
@@ -383,6 +386,126 @@ pub async fn import_models(
     }
 
     get_model_detail(app, model_id).await
+}
+
+#[tauri::command]
+pub async fn import_models(
+    app: AppHandle,
+    file_paths: Vec<String>,
+    title: Option<String>,
+    description: Option<String>,
+    tags: Option<String>,
+    collection_id: Option<String>,
+) -> Result<ModelDetail, AppError> {
+    import_model_from_files(app, file_paths, title, description, tags, collection_id).await
+}
+
+fn is_importable_ext(ext: &str) -> bool {
+    matches!(ext, "stl" | "3mf" | "obj" | "pdf" | "zip" | "7z")
+}
+
+/// Recursively collect every importable file under `dir` (3D, PDF, zip/7z).
+/// Unrecognized files are recorded in `skipped` and ignored.
+fn collect_folder_files(dir: &Path, skipped: &mut Vec<SkippedEntry>) -> Result<Vec<String>, AppError> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| AppError::from(e.to_string()))? {
+        let entry = entry.map_err(|e| AppError::from(e.to_string()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(collect_folder_files(&path, skipped)?);
+        } else if path.is_file() {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if is_importable_ext(&ext) {
+                files.push(path.to_string_lossy().to_string());
+            } else {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.to_string_lossy().to_string());
+                skipped.push(SkippedEntry { name, reason: format!("Unsupported file type (.{})", ext) });
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Import an entire folder: each root-level file becomes its own model, and
+/// each subfolder becomes one combined multi-file model (nested subfolders are
+/// flattened into it). Tags/collection are applied to every imported model.
+#[tauri::command]
+pub async fn import_folder(
+    app: AppHandle,
+    folder_path: String,
+    tags: Option<String>,
+    collection_id: Option<String>,
+) -> Result<FolderImportResult, AppError> {
+    let root = Path::new(&folder_path);
+    if !root.is_dir() {
+        return Err(AppError::from(format!("Not a directory: {}", folder_path)));
+    }
+
+    let mut imported: u32 = 0;
+    let mut skipped: Vec<SkippedEntry> = Vec::new();
+
+    let mut root_files: Vec<PathBuf> = Vec::new();
+    let mut subfolders: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(root).map_err(|e| AppError::from(e.to_string()))? {
+        let entry = entry.map_err(|e| AppError::from(e.to_string()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            subfolders.push(path);
+        } else if path.is_file() {
+            root_files.push(path);
+        }
+    }
+
+    // Each root-level file becomes its own model, titled by its filename.
+    for path in &root_files {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string_lossy().to_string());
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if !is_importable_ext(&ext) {
+            skipped.push(SkippedEntry { name, reason: format!("Unsupported file type (.{})", ext) });
+            continue;
+        }
+        let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled Model").to_string();
+        match import_model_from_files(
+            app.clone(),
+            vec![path.to_string_lossy().to_string()],
+            Some(title),
+            None,
+            tags.clone(),
+            collection_id.clone(),
+        ).await {
+            Ok(_) => imported += 1,
+            Err(e) => skipped.push(SkippedEntry { name, reason: e.to_string() }),
+        }
+    }
+
+    // Each subfolder becomes one combined multi-file model.
+    for folder in &subfolders {
+        let name = folder.file_name().map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| folder.to_string_lossy().to_string());
+        let files = match collect_folder_files(folder, &mut skipped) {
+            Ok(files) => files,
+            Err(e) => { skipped.push(SkippedEntry { name, reason: e.to_string() }); continue; }
+        };
+        if files.is_empty() {
+            skipped.push(SkippedEntry { name, reason: "No importable files found".to_string() });
+            continue;
+        }
+        match import_model_from_files(
+            app.clone(),
+            files,
+            Some(name.clone()),
+            None,
+            tags.clone(),
+            collection_id.clone(),
+        ).await {
+            Ok(_) => imported += 1,
+            Err(e) => skipped.push(SkippedEntry { name, reason: e.to_string() }),
+        }
+    }
+
+    Ok(FolderImportResult { imported, skipped })
 }
 
 #[tauri::command]

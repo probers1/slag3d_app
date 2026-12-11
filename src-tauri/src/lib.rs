@@ -39,6 +39,7 @@ pub fn run() {
             commands::models::get_models,
             commands::models::get_model_detail,
             commands::models::import_models,
+            commands::models::import_folder,
             commands::models::update_model,
             commands::models::delete_model,
             commands::models::delete_model_file,

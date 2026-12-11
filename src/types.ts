@@ -54,3 +54,13 @@ export interface TagItem {
   name: string;
   count: number;
 }
+
+export interface SkippedEntry {
+  name: string;
+  reason: string;
+}
+
+export interface FolderImportResult {
+  imported: number;
+  skipped: SkippedEntry[];
+}
