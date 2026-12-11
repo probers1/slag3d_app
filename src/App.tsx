@@ -236,7 +236,7 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 lg:px-8 py-6 flex flex-col gap-6">
+      <main className="flex-1 w-full px-4 lg:px-8 py-6 flex flex-col gap-6">
             {/* Top Filter and Search Bar */}
             <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 bg-[#191920] border border-[#292934] p-3 rounded-2xl">
               {/* Search input */}

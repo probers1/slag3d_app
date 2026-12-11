@@ -30,7 +30,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-[#16161a]/95 backdrop-blur-md border-b border-[#262630] px-4 lg:px-8 py-3.5">
-      <div className="max-w-7xl mx-auto flex items-center justify-between gap-6">
+      <div className="flex items-center justify-between gap-6">
         <div className="flex items-center gap-3 shrink-0">
           <button
             onClick={() => handleTabChange('all')}
@@ -106,7 +106,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Mobile menu panel */}
       {menuOpen && (
-        <div className="md:hidden max-w-7xl mx-auto mt-3 flex flex-col gap-2 p-2 bg-[#1c1c23] border border-[#2d2d38] rounded-xl">
+        <div className="md:hidden mt-3 flex flex-col gap-2 p-2 bg-[#1c1c23] border border-[#2d2d38] rounded-xl">
           <div className="flex items-center gap-1.5">
             <button
               onClick={() => handleTabChange('all')}
