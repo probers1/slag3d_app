@@ -192,7 +192,10 @@ pub fn write_backup_archive(
             .compression_level(Some(6));
 
         zip.start_file(DB_NAME, options)?;
-        zip.write_all(&fs::read(&snapshot)?)?;
+        // Stream the snapshot instead of loading it whole into memory: a large
+        // vault.db would otherwise spike RAM during every backup.
+        let mut snapshot_input = File::open(&snapshot)?;
+        io::copy(&mut snapshot_input, &mut zip)?;
 
         zip.start_file(MANIFEST_NAME, options)?;
         zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
