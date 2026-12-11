@@ -15,6 +15,25 @@ pub fn is_3d_file(filename: &str) -> bool {
     )
 }
 
+pub fn is_stl_file(filename: &str) -> bool {
+    Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .eq_ignore_ascii_case("stl")
+}
+
+/// Pick the index of the file that should be the model's primary 3D file:
+/// prefer an STL when one is present (STL renders faster and is the most
+/// common format), otherwise fall back to the first 3D file. Returns None
+/// when there are no 3D files at all.
+pub fn primary_3d_index(files: &[ExtractedFile]) -> Option<usize> {
+    files
+        .iter()
+        .position(|f| is_stl_file(&f.filename))
+        .or_else(|| files.iter().position(|f| is_3d_file(&f.filename)))
+}
+
 pub fn is_allowed_extension(filename: &str) -> bool {
     is_3d_file(filename)
         || Path::new(filename)

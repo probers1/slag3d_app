@@ -1,4 +1,4 @@
-use crate::services::storage::{is_3d_file, is_allowed_extension};
+use crate::services::storage::{is_3d_file, is_allowed_extension, is_stl_file, primary_3d_index, ExtractedFile};
 use crate::services::archive::is_safe_path;
 use std::path::PathBuf;
 
@@ -71,4 +71,50 @@ fn test_is_safe_path_allows_double_dot_filename() {
     assert!(is_safe_path(&base, &base.join("foo..bar.stl")));
 
     let _ = std::fs::remove_dir_all("/tmp/slag3d3");
+}
+
+fn ef(filename: &str) -> ExtractedFile {
+    ExtractedFile {
+        filename: filename.to_string(),
+        destination_path: PathBuf::from("/tmp/unused").join(filename),
+        size: 0,
+    }
+}
+
+#[test]
+fn test_is_stl_file_case_insensitive() {
+    assert!(is_stl_file("part.stl"));
+    assert!(is_stl_file("PART.STL"));
+    assert!(!is_stl_file("part.obj"));
+    assert!(!is_stl_file("part.3mf"));
+    assert!(!is_stl_file("manual.pdf"));
+}
+
+#[test]
+fn test_primary_3d_index_prefers_stl() {
+    let files = vec![ef("statue.obj"), ef("box.stl"), ef("lid.3mf")];
+    assert_eq!(primary_3d_index(&files), Some(1));
+}
+
+#[test]
+fn test_primary_3d_index_prefers_first_stl() {
+    let files = vec![ef("a.stl"), ef("b.stl"), ef("c.obj")];
+    assert_eq!(primary_3d_index(&files), Some(0));
+}
+
+#[test]
+fn test_primary_3d_index_falls_back_to_first_3d() {
+    let files = vec![ef("manual.pdf"), ef("statue.obj"), ef("lid.3mf")];
+    assert_eq!(primary_3d_index(&files), Some(1));
+}
+
+#[test]
+fn test_primary_3d_index_none_without_3d_files() {
+    let files = vec![ef("manual.pdf"), ef("readme.txt")];
+    assert_eq!(primary_3d_index(&files), None);
+}
+
+#[test]
+fn test_primary_3d_index_empty() {
+    assert_eq!(primary_3d_index(&[]), None);
 }

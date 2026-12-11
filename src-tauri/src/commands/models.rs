@@ -5,7 +5,7 @@ use crate::db::schema::DEFAULT_USER_ID;
 use crate::errors::AppError;
 use crate::services::archive::{extract_7z, extract_zip};
 use crate::services::path_util::{is_safe_id, resolve_upload_relative_path};
-use crate::services::storage::{ExtractedFile, get_unique_filename, is_3d_file};
+use crate::services::storage::{ExtractedFile, get_unique_filename, is_3d_file, is_stl_file, primary_3d_index};
 use base64::{engine::general_purpose, Engine as _};
 use rusqlite::OptionalExtension;
 use std::collections::HashSet;
@@ -318,12 +318,13 @@ pub async fn import_models(
             rusqlite::params![&model_id, &user_id, &model_title, &model_description, &now, &now],
         ).map_err(|e| AppError::from(e.to_string()))?;
 
-        // Insert files with public paths so the asset protocol can serve them
-        let primary_3d_index = all_extracted_files.iter().position(|f| is_3d_file(&f.filename));
+        // Insert files with public paths so the asset protocol can serve them.
+        // Prefer an STL as the primary file when one is present.
+        let primary_idx = primary_3d_index(&all_extracted_files);
         for (idx, file) in all_extracted_files.iter().enumerate() {
             let file_id = Uuid::new_v4().to_string();
             let mime_type = mime_guess::from_path(&file.destination_path).first_or_octet_stream().to_string();
-            let is_primary = if Some(idx) == primary_3d_index { 1 } else { 0 };
+            let is_primary = if Some(idx) == primary_idx { 1 } else { 0 };
             let public_path = format!("/uploads/models/{}/{}", model_id, file.filename);
 
             tx.execute(
@@ -527,25 +528,39 @@ pub async fn add_model_files(
             });
         }
 
-        // Recompute primary: promote the largest new 3D file if it beats the
-        // current primary.
+        // Recompute primary: an STL always wins. A new STL displaces a
+        // non-STL primary; a non-STL never displaces an STL primary; within
+        // the same class the larger file wins.
         let current_primary = tx
-            .prepare("SELECT id, file_size FROM files WHERE model_id = ? AND is_primary_3d = 1")
+            .prepare("SELECT id, filename, file_size FROM files WHERE model_id = ? AND is_primary_3d = 1")
             .map_err(|e| AppError::from(e.to_string()))?
-            .query_row(rusqlite::params![&model_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .query_row(
+                rusqlite::params![&model_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+            )
             .optional()
             .map_err(|e| AppError::from(e.to_string()))?;
 
-        let largest_new = inserted
+        let best_new = inserted
             .iter()
             .filter(|f| is_3d_file(&f.original_name))
-            .max_by_key(|f| f.file_size);
+            .max_by_key(|f| (is_stl_file(&f.original_name), f.file_size));
 
-        if let Some(largest) = largest_new {
-            if current_primary.map_or(true, |(_, size)| largest.file_size as u64 > size as u64) {
+        if let Some(best) = best_new {
+            let best_is_stl = is_stl_file(&best.original_name);
+            let current_is_stl = current_primary.as_ref().map_or(false, |(_, name, _)| is_stl_file(name));
+            let current_size = current_primary.map_or(0, |(_, _, size)| size);
+
+            let promote = if best_is_stl != current_is_stl {
+                best_is_stl
+            } else {
+                best.file_size as u64 > current_size as u64
+            };
+
+            if promote {
                 tx.execute("UPDATE files SET is_primary_3d = 0 WHERE model_id = ?", rusqlite::params![&model_id])
                     .map_err(|e| AppError::from(e.to_string()))?;
-                tx.execute("UPDATE files SET is_primary_3d = 1 WHERE id = ? AND model_id = ?", rusqlite::params![&largest.id, &model_id])
+                tx.execute("UPDATE files SET is_primary_3d = 1 WHERE id = ? AND model_id = ?", rusqlite::params![&best.id, &model_id])
                     .map_err(|e| AppError::from(e.to_string()))?;
             }
         }
