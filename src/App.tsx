@@ -8,7 +8,7 @@ import { UploadModal } from './components/UploadModal';
 import { BackupModal } from './components/BackupModal';
 import { Dropdown } from './components/Dropdown';
 import { MultiSelectDropdown } from './components/MultiSelectDropdown';
-import { apiFetch, apiInitDb, apiGetTags, apiAddTag, apiDeleteTag } from './utils/api';
+import { apiFetch, apiInitDb } from './utils/api';
 import { ModelViewerModal } from './components/ModelViewerModal';
 import { TagsModal } from './components/TagsModal';
 
@@ -477,8 +477,7 @@ export default function App() {
       {isTagsOpen && (
         <TagsModal
           onClose={() => setIsTagsOpen(false)}
-          onAddTag={(name) => apiAddTag(name)}
-          onDeleteTag={apiDeleteTag}
+          onTagsChanged={fetchTags}
         />
       )}
 

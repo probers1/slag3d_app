@@ -5,8 +5,8 @@ import { apiFetch } from '../utils/api';
 
 interface TagsModalProps {
   onClose: () => void;
-  onAddTag: (name: string) => void;
-  onDeleteTag: (id: string) => void;
+  /** Called after any tag change so the parent can refresh its tag list. */
+  onTagsChanged: () => void;
 }
 
 function TagIcon({ className }: { className?: string }) {
@@ -28,8 +28,7 @@ function TagIcon({ className }: { className?: string }) {
 
 export const TagsModal: React.FC<TagsModalProps> = ({
   onClose,
-  onAddTag,
-  onDeleteTag,
+  onTagsChanged,
 }) => {
   const [newTagName, setNewTagName] = useState('');
   const [tags, setTags] = useState<TagItem[]>([]);
@@ -66,7 +65,8 @@ export const TagsModal: React.FC<TagsModalProps> = ({
 
       if (res.ok) {
         setNewTagName('');
-        fetchTags();  // Refresh the list
+        fetchTags();        // Refresh the list
+        onTagsChanged();    // Notify parent so the main page sees it too
       } else {
         const data = await res.json();
         alert(data.error || 'Failed to add tag');
@@ -84,7 +84,8 @@ export const TagsModal: React.FC<TagsModalProps> = ({
     try {
       const res = await apiFetch(`/api/tags/${id}`, { method: 'DELETE' });
       if (res.ok) {
-        fetchTags();  // Refresh the list
+        fetchTags();        // Refresh the list
+        onTagsChanged();    // Notify parent so the main page sees it too
       } else {
         const data = await res.json();
         alert(data.error || 'Failed to delete tag');
