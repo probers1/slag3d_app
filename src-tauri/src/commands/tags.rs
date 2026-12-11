@@ -38,6 +38,14 @@ pub async fn get_tags(app: AppHandle) -> Result<Vec<TagItem>, AppError> {
 pub async fn add_tag(app: AppHandle, name: String) -> Result<TagItem, AppError> {
     let conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
 
+    // Trim surrounding whitespace so "foo" and " foo " are the same tag.
+    // The tags.name column is UNIQUE COLLATE NOCASE, so case variants are
+    // already rejected by the DB; trimming keeps the check and insert aligned.
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::from("Tag name cannot be empty".to_string()));
+    }
+
     // Check if tag already exists (using optional to handle duplicates)
     let existing: Option<String> = conn.query_row(
         "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",

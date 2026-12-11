@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Search, RefreshCw, X, Folder, Upload, ChevronLeft, ChevronRight, Layers, Tag } from 'lucide-react';
 import { ModelItem, CollectionItem, TagItem } from './types';
 import { Navbar } from './components/Navbar';
@@ -69,7 +69,8 @@ export default function App() {
         filter: activeTab === 'collections' ? 'all' : activeTab,
       });
 
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
+      const q = debouncedQueryRef.current.trim();
+      if (q) params.set('search', q);
       if (selectedTag) params.set('tag', selectedTag);
       if (selectedCollectionId) params.set('collection_id', selectedCollectionId);
 
@@ -84,7 +85,7 @@ export default function App() {
     } finally {
       setLoadingModels(false);
     }
-  }, [activeTab, searchQuery, selectedTag, selectedCollectionId, currentPage, itemsPerPage]);
+  }, [activeTab, selectedTag, selectedCollectionId, currentPage, itemsPerPage]);
 
   useEffect(() => {
     apiInitDb().then(() => {
@@ -97,6 +98,18 @@ export default function App() {
   useEffect(() => {
     fetchModels();
   }, [fetchModels]);
+
+  // Debounce the search query so typing doesn't fire an IPC call per keystroke.
+  // fetchModels reads debouncedQueryRef.current, so the effect above only
+  // re-runs when the debounced value actually changes.
+  const debouncedQueryRef = useRef(searchQuery);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      debouncedQueryRef.current = searchQuery;
+      fetchModels();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery, fetchModels]);
 
   // Tab change handler (all, favorites, collections)
   const handleTabChange = (tab: 'all' | 'favorites' | 'collections') => {

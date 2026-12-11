@@ -247,9 +247,9 @@ pub async fn import_models(
     let now = chrono::Utc::now().to_rfc3339();
     let user_id = DEFAULT_USER_ID.to_string();
 
-    // Use the same app_data_dir as the DB and asset protocol (com.slag3d.app)
+    // Use the same app_data_dir as the DB and asset protocol. SLAG3D_APP_DATA_DIR
+    // is already set once at startup in lib.rs, so no need to set it again here.
     let app_data_dir = app.path().app_data_dir().map_err(|e| AppError::from(e.to_string()))?;
-    std::env::set_var("SLAG3D_APP_DATA_DIR", &app_data_dir);
     let models_dir = app_data_dir.join("uploads").join("models").join(&model_id);
     fs::create_dir_all(&models_dir).map_err(|e| AppError::from(e.to_string()))?;
 
@@ -439,7 +439,6 @@ pub async fn add_model_files(
         return Err(AppError::from("Invalid model ID".to_string()));
     }
     let app_data_dir = app.path().app_data_dir().map_err(|e| AppError::from(e.to_string()))?;
-    std::env::set_var("SLAG3D_APP_DATA_DIR", &app_data_dir);
     let models_dir = app_data_dir.join("uploads").join("models").join(&model_id);
     fs::create_dir_all(&models_dir).map_err(|e| AppError::from(e.to_string()))?;
 

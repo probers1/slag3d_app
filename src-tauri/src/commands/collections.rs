@@ -2,6 +2,7 @@ use crate::commands::CollectionItem;
 use crate::errors::AppError;
 use crate::db::schema::DEFAULT_USER_ID;
 use crate::db::get_db_connection;
+use rusqlite::OptionalExtension;
 use tauri::AppHandle;
 use uuid::Uuid;
 
@@ -137,6 +138,17 @@ pub async fn delete_collection(app: AppHandle, id: String) -> Result<(), AppErro
 #[tauri::command]
 pub async fn add_model_to_collection(app: AppHandle, collection_id: String, model_id: String) -> Result<(), AppError> {
     let conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
+    let user_id = DEFAULT_USER_ID.to_string();
+
+    // Only allow membership changes on collections owned by the current user.
+    let owns: Option<String> = conn.query_row(
+        "SELECT id FROM collections WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![&collection_id, &user_id],
+        |row| row.get::<_, String>(0),
+    ).optional().map_err(|e| AppError::from(e.to_string()))?;
+    if owns.is_none() {
+        return Err(AppError::from("Collection not found".to_string()));
+    }
 
     conn.execute(
         "INSERT OR IGNORE INTO collection_models (collection_id, model_id) VALUES (?, ?)",
@@ -149,6 +161,17 @@ pub async fn add_model_to_collection(app: AppHandle, collection_id: String, mode
 #[tauri::command]
 pub async fn remove_model_from_collection(app: AppHandle, collection_id: String, model_id: String) -> Result<(), AppError> {
     let conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
+    let user_id = DEFAULT_USER_ID.to_string();
+
+    // Only allow membership changes on collections owned by the current user.
+    let owns: Option<String> = conn.query_row(
+        "SELECT id FROM collections WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![&collection_id, &user_id],
+        |row| row.get::<_, String>(0),
+    ).optional().map_err(|e| AppError::from(e.to_string()))?;
+    if owns.is_none() {
+        return Err(AppError::from("Collection not found".to_string()));
+    }
 
     conn.execute(
         "DELETE FROM collection_models WHERE collection_id = ? AND model_id = ?",
