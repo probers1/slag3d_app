@@ -3,6 +3,7 @@ use crate::errors::AppError;
 use crate::db::get_db_connection;
 use rusqlite::OptionalExtension;
 use tauri::AppHandle;
+use uuid::Uuid;
 
 #[tauri::command]
 pub async fn get_tags(app: AppHandle) -> Result<Vec<TagItem>, AppError> {
@@ -67,11 +68,13 @@ pub async fn add_tag(app: AppHandle, name: String) -> Result<TagItem, AppError> 
             count: count as u32,
         })
     } else {
-        // Insert new tag and get its id back
-        let id = conn.query_row(
-            "INSERT INTO tags (name) VALUES (?1) RETURNING id",
-            rusqlite::params![&name],
-            |row| row.get::<_, String>(0),
+        // Generate the id explicitly. SQLite allows NULL in a TEXT PRIMARY
+        // KEY, so an INSERT that omits the id would create a NULL-id row that
+        // crashes every subsequent tag read (Invalid column type Null ... name: id).
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO tags (id, name) VALUES (?1, ?2)",
+            rusqlite::params![&id, &name],
         ).map_err(|e| AppError::from(e.to_string()))?;
 
         // Get the count after insertion

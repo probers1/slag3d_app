@@ -5,7 +5,7 @@ fn test_db_init_and_migrations() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     init_schema(&conn).unwrap();
     let version: i32 = conn.query_row("SELECT version FROM schema_versions WHERE id = 1", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn test_v6_vault_migrates_to_v7_foreign_keys() {
     init_schema(&conn).unwrap();
 
     let version: i32 = conn.query_row("SELECT version FROM schema_versions WHERE id = 1", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
 
     // The migration must keep the data intact while adding the FK.
     let (title, file_id): (String, String) = conn
@@ -156,4 +156,43 @@ fn test_v6_vault_migrates_to_v7_foreign_keys() {
         .any(|name| name.unwrap() == "blob");
     assert!(has_blob, "migration v8 should add blob column to files table");
 }
+
+#[test]
+fn test_null_tag_id_repaired_by_migration() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    // Hand-build a legacy vault: tags without NOT NULL on id, plus a NULL-id
+    // row created by the old add_tag (INSERT without id -> NULL).
+    conn.execute_batch(
+        "CREATE TABLE schema_versions (id INTEGER PRIMARY KEY CHECK(id = 1), version INTEGER NOT NULL UNIQUE, applied_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+         CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+         INSERT INTO schema_versions (id, version) VALUES (1, 8);
+         INSERT INTO tags (name) VALUES ('legacy');",
+    )
+    .unwrap();
+
+    // init_schema must repair it: assign an id and leave no NULL-id rows.
+    init_schema(&conn).unwrap();
+
+    let null_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tags WHERE id IS NULL", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    assert_eq!(null_count, 0, "migration v9 should repair NULL-id tag rows");
+
+    let (id, name): (String, String) = conn
+        .query_row("SELECT id, name FROM tags WHERE name = ?1", rusqlite::params!["legacy"], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert!(!id.is_empty(), "repaired tag should have a generated id");
+    assert_eq!(name, "legacy");
+}
+
+#[test]
+fn test_tags_id_is_not_null_on_fresh_schema() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    init_schema(&conn).unwrap();
+
+    // The fresh tags table declares id NOT NULL, so an id-less insert is rejected.
+    let result = conn.execute("INSERT INTO tags (name) VALUES (?1)", rusqlite::params!["x"]);
+    assert!(result.is_err(), "fresh schema should reject NULL id on tags");
+}
+
 

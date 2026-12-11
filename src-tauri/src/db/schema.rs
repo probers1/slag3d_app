@@ -1,4 +1,5 @@
 use rusqlite::{Connection, Result};
+use uuid::Uuid;
 
 pub const DEFAULT_USER_ID: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -65,7 +66,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     // Tags
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS tags (
-            id TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY NOT NULL,
             name TEXT UNIQUE NOT NULL COLLATE NOCASE,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );",
@@ -170,10 +171,26 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE files ADD COLUMN blob TEXT")?;
     }
 
-    // Set schema version to 8 (upsert)
+    // Migration v9: repair tags rows with a NULL id. `add_tag` used to insert
+    // without an id, and SQLite permits NULL in a TEXT PRIMARY KEY, so those
+    // rows crash every tag read (Invalid column type Null ... name: id).
+    // Assign a generated id to any NULL-id row; name is UNIQUE so it is a safe
+    // key for the update.
+    let null_tag_names: Vec<String> = conn
+        .prepare("SELECT name FROM tags WHERE id IS NULL")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for name in null_tag_names {
+        conn.execute(
+            "UPDATE tags SET id = ?1 WHERE name = ?2",
+            rusqlite::params![Uuid::new_v4().to_string(), name],
+        )?;
+    }
+
+    // Set schema version to 9 (upsert)
     conn.execute_batch(
-        "INSERT INTO schema_versions (id, version) VALUES (1, 8)
-         ON CONFLICT(id) DO UPDATE SET version = 8;",
+        "INSERT INTO schema_versions (id, version) VALUES (1, 9)
+         ON CONFLICT(id) DO UPDATE SET version = 9;",
     )?;
 
     Ok(())
