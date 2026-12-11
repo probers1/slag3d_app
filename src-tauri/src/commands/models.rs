@@ -42,9 +42,14 @@ pub async fn get_models(
         params_list.push(sp);
     }
 
+    // tag may be a comma-separated list; a model matches only when it has
+    // every requested tag (AND semantics).
     if let Some(ref t) = tag {
-        where_clauses.push("EXISTS (SELECT 1 FROM model_tags mt JOIN tags tg ON tg.id = mt.tag_id WHERE mt.model_id = m.id AND tg.name = ?)");
-        params_list.push(t.clone());
+        let names: Vec<String> = t.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+        for name in names {
+            where_clauses.push("EXISTS (SELECT 1 FROM model_tags mt JOIN tags tg ON tg.id = mt.tag_id WHERE mt.model_id = m.id AND tg.name = ?)");
+            params_list.push(name);
+        }
     }
 
     if let Some(ref c) = collection_id {

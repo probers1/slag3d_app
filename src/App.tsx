@@ -7,6 +7,7 @@ import { CollectionsDrawer } from './components/CollectionsDrawer';
 import { UploadModal } from './components/UploadModal';
 import { BackupModal } from './components/BackupModal';
 import { Dropdown } from './components/Dropdown';
+import { MultiSelectDropdown } from './components/MultiSelectDropdown';
 import { apiFetch, apiInitDb, apiGetTags, apiAddTag, apiDeleteTag } from './utils/api';
 import { ModelViewerModal } from './components/ModelViewerModal';
 import { TagsModal } from './components/TagsModal';
@@ -15,7 +16,7 @@ export default function App() {
   // Filter and pagination state
   const [activeTab, setActiveTab] = useState<'all' | 'favorites' | 'collections'>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(12);
@@ -71,7 +72,7 @@ export default function App() {
 
       const q = debouncedQueryRef.current.trim();
       if (q) params.set('search', q);
-      if (selectedTag) params.set('tag', selectedTag);
+      if (selectedTags.length > 0) params.set('tag', selectedTags.join(','));
       if (selectedCollectionId) params.set('collection_id', selectedCollectionId);
 
       const res = await apiFetch(`/api/models?${params.toString()}`);
@@ -85,7 +86,7 @@ export default function App() {
     } finally {
       setLoadingModels(false);
     }
-  }, [activeTab, selectedTag, selectedCollectionId, currentPage, itemsPerPage]);
+  }, [activeTab, selectedTags, selectedCollectionId, currentPage, itemsPerPage]);
 
   useEffect(() => {
     apiInitDb().then(() => {
@@ -278,18 +279,21 @@ export default function App() {
                   </div>
                 )}
 
-                {selectedTag && (
-                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-950/60 border border-blue-800/60 text-blue-300 rounded-lg text-xs">
+                {selectedTags.map((t) => (
+                  <div
+                    key={t}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-950/60 border border-blue-800/60 text-blue-300 rounded-lg text-xs"
+                  >
                     <Tag className="w-3.5 h-3.5 text-blue-400" />
-                    <span>#{selectedTag}</span>
+                    <span>#{t}</span>
                     <button
-                      onClick={() => setSelectedTag(null)}
+                      onClick={() => setSelectedTags((prev) => prev.filter((x) => x !== t))}
                       className="ml-1 text-blue-400 hover:text-white"
                     >
                       <X className="w-3 h-3" />
                     </button>
                   </div>
-                )}
+                ))}
 
                 {/* Items per page selector */}
                 <div className="flex items-center gap-1.5 text-xs text-neutral-400 pl-2">
@@ -307,39 +311,28 @@ export default function App() {
               </div>
             </div>
 
-            {/* Popular Tags strip */}
+            {/* Tag filter dropdown (multi-select) */}
             {tags.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
+              <div className="flex items-center gap-2 text-xs">
                 <span className="text-neutral-500 text-[11px] font-medium shrink-0 flex items-center gap-1">
                   <Tag className="w-3 h-3" /> Tags:
                 </span>
-                <button
-                  onClick={() => setSelectedTag(null)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 ${
-                    selectedTag === null
-                      ? 'bg-blue-600/30 text-blue-300 border border-blue-500/40'
-                      : 'text-neutral-400 hover:text-white hover:bg-[#1e1e26]'
-                  }`}
-                >
-                  All
-                </button>
-                {tags.map((t) => (
+                <MultiSelectDropdown
+                  options={tags.map((t) => ({ value: t.name, label: `#${t.name} (${t.count})` }))}
+                  selected={selectedTags}
+                  onChange={(names) => {
+                    setSelectedTags(names);
+                    setCurrentPage(1);
+                  }}
+                />
+                {selectedTags.length > 0 && (
                   <button
-                    key={t.id}
-                    onClick={() => {
-                      setSelectedTag(selectedTag === t.name ? null : t.name);
-                      setCurrentPage(1);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-xs transition-colors shrink-0 flex items-center gap-1.5 ${
-                      selectedTag === t.name
-                        ? 'bg-blue-600 text-white font-medium shadow-sm'
-                        : 'bg-[#1a1a22] text-neutral-400 hover:text-white hover:bg-[#22222c] border border-[#282834]'
-                    }`}
+                    onClick={() => setSelectedTags([])}
+                    className="px-2 py-1 rounded-lg text-[11px] text-neutral-400 hover:text-white hover:bg-[#1e1e26] transition-colors"
                   >
-                    <span>#{t.name}</span>
-                    <span className="text-[10px] text-neutral-500 font-mono">({t.count})</span>
+                    Clear
                   </button>
-                ))}
+                )}
               </div>
             )}
 
@@ -384,7 +377,7 @@ export default function App() {
                     </div>
                     <h3 className="text-base font-bold text-white mb-1">No 3D Models Found</h3>
                     <p className="text-xs text-neutral-400 max-w-sm mb-4">
-                      {searchQuery || selectedTag || selectedCollectionId
+                      {searchQuery || selectedTags.length > 0 || selectedCollectionId
                         ? 'No assets matched your search filters. Try clearing your filters.'
                         : 'Your vault is currently empty. Upload your first .STL, .3MF, or .OBJ asset!'}
                     </p>

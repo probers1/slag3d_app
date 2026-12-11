@@ -29,8 +29,9 @@ import {
 } from 'lucide-react';
 import { ModelFile, CollectionItem } from '../types';
 import { Dropdown } from './Dropdown';
+import { MultiSelectDropdown } from './MultiSelectDropdown';
 import { invoke } from '@tauri-apps/api/core';
-import { apiFetch, apiSaveThumbnail, fetchFileAsBlobUrl, apiAddModelFiles } from '../utils/api';
+import { apiFetch, apiSaveThumbnail, fetchFileAsBlobUrl, apiAddModelFiles, apiGetTags, apiAddTag } from '../utils/api';
 import { useModelViewerScene, MeshStats } from '../hooks/useModelViewerScene';
 
 const is3DFile = (file: ModelFile) =>
@@ -104,7 +105,9 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
-  const [editTags, setEditTags] = useState('');
+  const [editTags, setEditTags] = useState<string[]>([]);
+  const [newTagName, setNewTagName] = useState('');
+  const [allTags, setAllTags] = useState<{ id: string; name: string; count: number }[]>([]);
   const [selectedCollectionToAdd, setSelectedCollectionToAdd] = useState('');
 
   // WebKitGTK drops window.confirm (Tauri installs no script-dialog handler), so
@@ -136,7 +139,7 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
       setModel(data.model);
       setEditTitle(data.model.title);
       setEditDesc(data.model.description || '');
-      setEditTags(data.model.tags ? data.model.tags.join(', ') : '');
+      setEditTags(data.model.tags ? [...data.model.tags] : []);
 
       if (data.model.files && data.model.files.length > 0) {
         setSelectedFileId((prev) => {
@@ -152,6 +155,35 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  // Fetch the full tag list so the edit dropdown can offer every existing tag.
+  const fetchAllTags = useCallback(async () => {
+    try {
+      const data = await apiGetTags();
+      setAllTags(data);
+    } catch (err) {
+      console.error('Failed to fetch tags:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchAllTags();
+  }, [fetchAllTags]);
+
+  // Add a brand-new tag: create it in the vault (add_tag is idempotent by
+  // name) and select it on this model.
+  const addNewTag = async () => {
+    const name = newTagName.trim();
+    if (!name) return;
+    try {
+      await apiAddTag(name);
+      setEditTags((prev) => (prev.includes(name) ? prev : [...prev, name]));
+      setNewTagName('');
+      fetchAllTags();
+    } catch (err: any) {
+      alert(err.message || 'Failed to add tag');
     }
   };
 
@@ -313,7 +345,7 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
         body: JSON.stringify({
           title: editTitle,
           description: editDesc,
-          tags: editTags,
+          tags: editTags.join(','),
         }),
       });
 
@@ -858,13 +890,39 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
                       placeholder="Description"
                       className="bg-[#121214] border border-[#353545] rounded px-2.5 py-1.5 text-xs text-white"
                     />
-                    <input
-                      type="text"
-                      value={editTags}
-                      onChange={(e) => setEditTags(e.target.value)}
-                      placeholder="Tags (comma separated)"
-                      className="bg-[#121214] border border-[#353545] rounded px-2.5 py-1.5 text-xs text-white"
-                    />
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[10px] uppercase tracking-wider text-neutral-500">Tags</span>
+                      <MultiSelectDropdown
+                        options={allTags.map((t) => ({ value: t.name, label: `#${t.name} (${t.count})` }))}
+                        selected={editTags}
+                        onChange={setEditTags}
+                        placeholder="Select tags…"
+                        className="w-full bg-[#121214] border border-[#353545] rounded px-2.5 py-1.5 text-xs text-white"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={newTagName}
+                          onChange={(e) => setNewTagName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              addNewTag();
+                            }
+                          }}
+                          placeholder="Add a new tag…"
+                          className="flex-1 bg-[#121214] border border-[#353545] rounded px-2.5 py-1.5 text-xs text-white placeholder-neutral-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={addNewTag}
+                          disabled={!newTagName.trim()}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded transition-colors"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex items-center justify-end gap-2 mt-1">
                       <button
                         type="button"
