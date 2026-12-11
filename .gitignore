@@ -4,6 +4,8 @@ coverage/
 .DS_Store
 *.log
 .env*
+opencode.jsonc
+opencode.json
 
 # Tauri build artifacts
 src-tauri/target/
