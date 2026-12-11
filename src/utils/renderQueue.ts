@@ -41,7 +41,7 @@ function pump() {
   // render is actually needed.
   import('./clientThumbnailRenderer')
     .then(({ renderThumbnailInBrowser }) =>
-      renderThumbnailInBrowser(job.modelId, job.filePath, job.onComplete)
+      renderThumbnailInBrowser(job.modelId, job.filePath, job.onComplete, job.onError)
     )
     .catch((err) => job.onError?.(err))
     .finally(() => {

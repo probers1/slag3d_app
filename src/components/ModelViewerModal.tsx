@@ -172,7 +172,7 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
         setMeshStats,
       });
     }
-  }, [model, selectedFileId, loadActiveMesh, wireframe]);
+  }, [model, selectedFileId, loadActiveMesh]);
 
   // Toggle wireframe mode dynamically
   const toggleWireframe = () => {

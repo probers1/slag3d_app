@@ -63,7 +63,8 @@ function getSharedRendererContext() {
 export async function renderThumbnailInBrowser(
   modelId: string,
   filePath: string,
-  onComplete?: (thumbnailPath: string) => void
+  onComplete?: (thumbnailPath: string) => void,
+  onError?: (err: unknown) => void
 ): Promise<boolean> {
   if (renderingQueue.has(modelId)) return false;
   renderingQueue.add(modelId);
@@ -152,6 +153,7 @@ export async function renderThumbnailInBrowser(
     return true;
   } catch (err) {
     console.warn(`[SLAG3D Fallback] Client render error for model ${modelId}:`, err);
+    onError?.(err);
     return false;
   } finally {
     if (blobUrl) URL.revokeObjectURL(blobUrl);
