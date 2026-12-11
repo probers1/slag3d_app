@@ -187,7 +187,7 @@ pub fn write_backup_archive(
     let write_result: Result<BackupInfo, BackupError> = (|| {
         let file = File::create(&temp)?;
         let mut zip = ZipWriter::new(file);
-        let options = FileOptions::default()
+        let options: FileOptions<'_, ()> = FileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(6));
 
@@ -536,7 +536,7 @@ mod tests {
         {
             let file = File::create(&archive_path).unwrap();
             let mut zip = ZipWriter::new(file);
-            let options = FileOptions::default();
+            let options: FileOptions<'_, ()> = FileOptions::default();
             zip.start_file("manifest.json", options).unwrap();
             zip.write_all(br#"{"format":"slag3d-backup","format_version":1,"created_at":"x","app_version":"x","schema_version":6,"model_count":0}"#).unwrap();
             zip.start_file("vault.db", options).unwrap();

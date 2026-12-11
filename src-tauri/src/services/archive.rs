@@ -340,7 +340,7 @@ mod tests {
             let file = fs::File::create(&archive).unwrap();
             let mut zip = zip::ZipWriter::new(file);
             for i in 0..=10_000 {
-                zip.start_file(format!("file_{}.stl", i), zip::write::FileOptions::default())
+                zip.start_file(format!("file_{}.stl", i), zip::write::FileOptions::<()>::default())
                     .unwrap();
                 zip.write_all(b"solid x\nendsolid x\n").unwrap();
             }

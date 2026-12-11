@@ -13,12 +13,16 @@ rusqlite = { version = "0.31", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
-zip = "0.6"
+zip = "2"
 sevenz-rust = "0.4"
-tokio = { version = "1", features = ["full"] }
-image = "0.24"
 mime_guess = "2"
 dirs = "5"
 urlencoding = "2"
 chrono = { version = "0.4", features = ["serde"] }
-base64 = "0.21"
+base64 = "0.22"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
