@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { loadObjGroup } from './loadObj';
 import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { apiSaveThumbnail, fetchFileAsBlobUrl } from './api';
 
@@ -116,8 +116,7 @@ export async function renderThumbnailInBrowser(
       await fitAndRender(mesh);
       geometry.dispose();
     } else if (ext === 'obj') {
-      const loader = new OBJLoader();
-      const obj = await loader.loadAsync(blobUrl);
+      const obj = await loadObjGroup(blobUrl);
       obj.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
           (child as THREE.Mesh).material = material;

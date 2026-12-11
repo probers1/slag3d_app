@@ -3,7 +3,7 @@ import type { RefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { loadObjGroup } from '../utils/loadObj';
 import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { fetchFileAsBlobUrl } from '../utils/api';
 import { ModelFile } from '../types';
@@ -264,30 +264,19 @@ export function useModelViewerScene(mountRef: RefObject<HTMLDivElement | null>) 
             }
           );
         } else if (ext === 'obj') {
-          const loader = new OBJLoader();
-          loader.load(
-            blobUrl,
-            (obj) => {
-              obj.traverse((child) => {
-                if ((child as THREE.Mesh).isMesh) {
-                  (child as THREE.Mesh).material = material;
-                }
-              });
-              attachAndPosition(obj);
-
-              if (blobUrl) URL.revokeObjectURL(blobUrl);
-              blobUrl = null;
-            },
-            undefined,
-            (err) => {
-              console.error('OBJ loading error:', err);
-              if (blobUrl) URL.revokeObjectURL(blobUrl);
-              blobUrl = null;
-              if (!isCurrent()) return;
-              deps.setMeshError(`Could not parse OBJ: ${String(err)}`);
-              deps.setLoadingMesh(false);
+          // Parse off the main thread so large OBJ files don't freeze the UI.
+          // Errors propagate to the outer catch, which revokes blobUrl and
+          // reports the failure.
+          const obj = await loadObjGroup(blobUrl);
+          obj.traverse((child) => {
+            if ((child as THREE.Mesh).isMesh) {
+              (child as THREE.Mesh).material = material;
             }
-          );
+          });
+          attachAndPosition(obj);
+
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          blobUrl = null;
         } else if (ext === '3mf') {
           const loader = new ThreeMFLoader();
           loader.load(
