@@ -28,18 +28,12 @@ async function toAssetUrl(path: string): Promise<string> {
   const relativePath = path.slice('/uploads/'.length);
   
   // Build the platform-specific origin (matches Tauri's protocol::origin logic)
-  // On Windows/Android: http://{scheme}.localhost (or https if use_https_scheme)
+  // On Windows: http://{scheme}.localhost (WebView2 workaround)
   // On Linux/macOS: {scheme}://localhost
   const isWindows = navigator.userAgent.includes('Windows');
-  const isAndroid = navigator.userAgent.includes('Android');
-  const useHttps = false; // We don't use https scheme
-  
-  let origin: string;
-  if (isWindows || isAndroid) {
-    origin = `http://slag3d-asset.localhost`;
-  } else {
-    origin = `slag3d-asset://localhost`;
-  }
+  const origin = isWindows
+    ? 'http://slag3d-asset.localhost'
+    : 'slag3d-asset://localhost';
   
   // Construct URL with relative path from uploads directory
   return `${origin}/uploads/${relativePath}`;
@@ -197,10 +191,6 @@ export async function apiImportFolder(folderPath: string, tags?: string, collect
   });
 }
 
-export async function apiInitDb() {
-  await invoke('init_db');
-}
-
 export async function apiCreateBackup(destination: string) {
   return await invoke<BackupInfo>('create_backup', { destination });
 }
@@ -219,7 +209,9 @@ export async function apiImportBackup(archivePath: string) {
 export async function apiAddModelFiles(modelId: string) {
   const files = await pickFiles(true, MODEL_FILE_FILTERS);
   if (files.length === 0) {
-    return { ok: true, added: [] };
+    // User cancelled the dialog — not a success, so the caller won't toast
+    // "Files added successfully".
+    return { ok: false, cancelled: true, added: [] };
   }
   const added = await invoke<any[]>('add_model_files', { modelId, filePaths: files });
   return { ok: true, added };
@@ -277,145 +269,4 @@ export function errorMessage(e: unknown): string {
   if (typeof message === 'string' && message) return message;
   if (e instanceof Error) return e.message;
   return 'Request failed';
-}
-
-export async function apiFetch(url: string, options: RequestInit = {}) {
-  const method = (options.method || 'GET').toUpperCase();
-  const u = new URL(url, 'http://localhost');
-  const pathname = u.pathname;
-  const params = u.searchParams;
-
-  const makeResponse = (data: any) => ({
-    ok: true,
-    status: 200,
-    json: async () => data,
-    text: async () => JSON.stringify(data),
-  });
-
-  try {
-    if (pathname === '/api/collections' && method === 'GET') {
-      const data = await apiGetCollections();
-      return makeResponse({ collections: data });
-    }
-    if (pathname === '/api/tags' && method === 'GET') {
-      const data = await apiGetTags();
-      return makeResponse({ tags: data });
-    }
-    if (pathname === '/api/tags' && method === 'POST') {
-      const body = options.body ? JSON.parse(options.body as string) : {};
-      const name = body.name;
-      if (!name || typeof name !== 'string' || name.trim() === '') {
-        return makeResponse({ ok: false, error: 'Tag name is required and must be a non-empty string.' });
-      }
-      const data = await apiAddTag(name);
-      return makeResponse(data);
-    }
-    if (pathname.match(/^\/api\/tags\/[^/]+$/) && method === 'DELETE') {
-      const id = pathname.split('/')[3];
-      const data = await apiDeleteTag(id);
-      return makeResponse(data);
-    }
-    if (pathname === '/api/models' && method === 'GET') {
-      const page = Number(params.get('page') || '1');
-      const limit = Number(params.get('limit') || '12');
-      const search = params.get('search') || undefined;
-      const tag = params.get('tag') || null;
-      const collection_id = params.get('collection_id') || null;
-      const filter = params.get('filter') || 'all';
-      const data = await apiGetModels({ page, limit, search, tag, collectionId: collection_id, filter });
-      return makeResponse({ models: data.models, pagination: { total: data.total, page: data.page, limit: data.limit, totalPages: Math.ceil(data.total / data.limit) } });
-    }
-    if (pathname.match(/^\/api\/models\/[^/]+\/favorite$/) && method === 'POST') {
-      const id = pathname.split('/')[3];
-      const data = await apiToggleFavorite(id);
-      return makeResponse(data);
-    }
-    // POST /api/models/{id}/regenerate-thumbnail — in Tauri, thumbnails are
-    // rendered client-side (WebGL) on demand. The ModelCard retry button sets
-    // thumbnail_status to 'pending', which triggers the auto-render useEffect.
-    // This route is intentionally a no-op here; the real work happens in the
-    // browser, not on a server-side queue.
-    if (pathname.match(/^\/api\/models\/[^/]+\/regenerate-thumbnail$/) && method === 'POST') {
-      return makeResponse({ ok: true });
-    }
-    // GET /api/models/{id} — model detail (viewer, edit)
-    if (pathname.match(/^\/api\/models\/[^/]+$/) && method === 'GET') {
-      const id = pathname.split('/')[3];
-      const data = await apiGetModelDetail(id);
-      return makeResponse({ model: data });
-    }
-    // PUT /api/models/{id} — update metadata / primary file
-    if (pathname.match(/^\/api\/models\/[^/]+$/) && method === 'PUT') {
-      const id = pathname.split('/')[3];
-      const body = options.body ? JSON.parse(options.body as string) : {};
-      await apiUpdateModel(id, {
-        title: body.title,
-        description: body.description,
-        tags: body.tags,
-        primaryFileId: body.primary_file_id,
-      });
-      return makeResponse({ ok: true });
-    }
-    // DELETE /api/models/{id}
-    if (pathname.match(/^\/api\/models\/[^/]+$/) && method === 'DELETE') {
-      const id = pathname.split('/')[3];
-      await apiDeleteModel(id);
-      return makeResponse({ ok: true });
-    }
-    // DELETE /api/models/{id}/files/{fileId}
-    if (pathname.match(/^\/api\/models\/[^/]+\/files\/[^/]+$/) && method === 'DELETE') {
-      const parts = pathname.split('/');
-      await apiDeleteModelFile(parts[3], parts[5]);
-      return makeResponse({ ok: true });
-    }
-    // POST /api/models/{id}/files — supplementary file upload.
-    // The Express server accepted a multipart FormData body; in Tauri we cannot
-    // ship File objects over IPC, so we open the native OS dialog here and pass
-    // the selected paths straight to the `add_model_files` Rust command.
-    if (pathname.match(/^\/api\/models\/[^/]+\/files$/) && method === 'POST') {
-      const id = pathname.split('/')[3];
-      const data = await apiAddModelFiles(id);
-      return makeResponse(data);
-    }
-    if (pathname === '/api/collections' && method === 'POST') {
-      const body = options.body ? JSON.parse(options.body as string) : {};
-      await apiCreateCollection(body.name, body.description || '', body.parent_folder_id || null);
-      return makeResponse({ ok: true });
-    }
-    if (pathname.match(/^\/api\/collections\/[^/]+$/) && method === 'PUT') {
-      const id = pathname.split('/')[3];
-      const body = options.body ? JSON.parse(options.body as string) : {};
-      await apiRenameCollection(id, body.name);
-      return makeResponse({ ok: true });
-    }
-    if (pathname.match(/^\/api\/collections\/[^/]+$/) && method === 'DELETE') {
-      const id = pathname.split('/')[3];
-      await apiDeleteCollection(id);
-      return makeResponse({ ok: true });
-    }
-    if (pathname.match(/^\/api\/collections\/[^/]+\/models$/) && method === 'POST') {
-      const collectionId = pathname.split('/')[3];
-      const body = options.body ? JSON.parse(options.body as string) : {};
-      await apiAddModelToCollection(collectionId, body.model_id);
-      return makeResponse({ ok: true });
-    }
-    if (pathname.match(/^\/api\/collections\/[^/]+\/models\/[^/]+$/) && method === 'DELETE') {
-      const parts = pathname.split('/');
-      const collectionId = parts[3];
-      const modelId = parts[5];
-      await apiRemoveModelFromCollection(collectionId, modelId);
-      return makeResponse({ ok: true });
-    }
-    // Fallback for unhandled routes.
-    // Fail loudly instead of silently returning 200 — a typo in a pathname
-    // regex above would otherwise become a silent no-op that's very hard to
-    // debug (see audit issue #12).
-    console.warn(`[apiFetch] Unhandled route: ${method} ${pathname}`);
-    return { ok: false, status: 404, json: async () => ({ error: `Unhandled Tauri route: ${method} ${pathname}` }), text: async () => '' };
-  } catch (e) {
-    // Tauri command failures arrive either as a plain string or as the
-    // structured AppError envelope ({ kind, message }); normalize to a message.
-    const message = errorMessage(e);
-    return { ok: false, status: 500, json: async () => ({ error: message }) };
-  }
 }

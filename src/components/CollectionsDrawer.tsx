@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Folder, FolderPlus, ChevronRight, ChevronDown, Trash2, Edit2, X, Plus } from 'lucide-react';
 import { CollectionItem } from '../types';
-import { apiFetch } from '../utils/api';
 
 interface CollectionsDrawerProps {
   collections: CollectionItem[];

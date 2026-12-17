@@ -8,7 +8,7 @@ import { UploadModal } from './components/UploadModal';
 import { BackupModal } from './components/BackupModal';
 import { Dropdown } from './components/Dropdown';
 import { MultiSelectDropdown } from './components/MultiSelectDropdown';
-import { apiFetch, apiInitDb } from './utils/api';
+import { apiGetCollections, apiGetTags, apiGetModels, apiToggleFavorite, apiCreateCollection, apiRenameCollection, apiDeleteCollection, errorMessage } from './utils/api';
 import { ModelViewerModal } from './components/ModelViewerModal';
 import { TagsModal } from './components/TagsModal';
 
@@ -33,15 +33,28 @@ export default function App() {
   const [isBackupOpen, setIsBackupOpen] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [isTagsOpen, setIsTagsOpen] = useState(false);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+  const errorToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Monotonic counter so overlapping fetches can't commit out of order.
+  const fetchGenerationRef = useRef(0);
+
+  // Inline error toast: one timer, replaced on each new error.
+  const showError = useCallback((message: string) => {
+    if (errorToastTimerRef.current) clearTimeout(errorToastTimerRef.current);
+    setErrorToast(message);
+    errorToastTimerRef.current = setTimeout(() => setErrorToast(null), 4000);
+  }, []);
+
+  useEffect(() => () => {
+    if (errorToastTimerRef.current) clearTimeout(errorToastTimerRef.current);
+  }, []);
 
   // Fetch Collections list
   const fetchCollections = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/collections');
-      if (res.ok) {
-        const data = await res.json();
-        setCollections(data.collections || []);
-      }
+      const data = await apiGetCollections();
+      setCollections(data || []);
     } catch (err) {
       console.error('Error fetching collections:', err);
     }
@@ -50,11 +63,8 @@ export default function App() {
   // Fetch Tags list
   const fetchTags = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/tags');
-      if (res.ok) {
-        const data = await res.json();
-        setTags(data.tags || []);
-      }
+      const data = await apiGetTags();
+      setTags(data || []);
     } catch (err) {
       console.error('Error fetching tags:', err);
     }
@@ -62,6 +72,8 @@ export default function App() {
 
   // Fetch Models with filters
   const fetchModels = useCallback(async () => {
+    // Stale-response guard: only the newest fetch may commit its results.
+    const generation = ++fetchGenerationRef.current;
     setLoadingModels(true);
     try {
       const params = new URLSearchParams({
@@ -75,12 +87,17 @@ export default function App() {
       if (selectedTags.length > 0) params.set('tag', selectedTags.join(','));
       if (selectedCollectionId) params.set('collection_id', selectedCollectionId);
 
-      const res = await apiFetch(`/api/models?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setModels(data.models || []);
-        setPagination(data.pagination || { total: 0, page: 1, limit: itemsPerPage, totalPages: 1 });
-      }
+      const data = await apiGetModels({
+        page: currentPage,
+        limit: itemsPerPage,
+        search: debouncedQueryRef.current.trim() || undefined,
+        tag: selectedTags.length > 0 ? selectedTags.join(',') : null,
+        collectionId: selectedCollectionId,
+        filter: activeTab === 'collections' ? 'all' : activeTab,
+      });
+      if (generation !== fetchGenerationRef.current) return; // superseded by a newer fetch
+      setModels(data.models || []);
+      setPagination({ total: data.total, page: data.page, limit: data.limit, totalPages: Math.ceil(data.total / data.limit) });
     } catch (err) {
       console.error('Error fetching models:', err);
     } finally {
@@ -89,20 +106,13 @@ export default function App() {
   }, [activeTab, selectedTags, selectedCollectionId, currentPage, itemsPerPage]);
 
   useEffect(() => {
-    apiInitDb().then(() => {
-      fetchCollections();
-      fetchTags();
-    });
+    fetchCollections();
+    fetchTags();
   }, [fetchCollections, fetchTags]);
 
-  // Fetch models whenever filters, pagination, or user context change
-  useEffect(() => {
-    fetchModels();
-  }, [fetchModels]);
-
   // Debounce the search query so typing doesn't fire an IPC call per keystroke.
-  // fetchModels reads debouncedQueryRef.current, so the effect above only
-  // re-runs when the debounced value actually changes.
+  // fetchModels reads debouncedQueryRef.current; this effect is the only place
+  // that triggers a model fetch on search changes, so there is no double-fetch.
   const debouncedQueryRef = useRef(searchQuery);
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -131,31 +141,24 @@ export default function App() {
   const handleToggleFavorite = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      const res = await apiFetch(`/api/models/${id}/favorite`, { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        setModels((prev) =>
-          prev.map((m) => (m.id === id ? { ...m, is_favorited: data.is_favorited } : m))
-        );
-      }
+      const data = await apiToggleFavorite(id);
+      setModels((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, is_favorited: data.is_favorited } : m))
+      );
     } catch (err) {
       console.error('Failed to toggle favorite:', err);
     }
   }, []);
 
   // Retry thumbnail render
-  const handleRetryThumbnail = useCallback(async (id: string, e: React.MouseEvent) => {
+  const handleRetryThumbnail = useCallback((id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    try {
-      const res = await apiFetch(`/api/models/${id}/regenerate-thumbnail`, { method: 'POST' });
-      if (res.ok) {
-        setModels((prev) =>
-          prev.map((m) => (m.id === id ? { ...m, thumbnail_status: 'pending' } : m))
-        );
-      }
-    } catch (err) {
-      console.error('Failed to trigger re-render:', err);
-    }
+    // In Tauri, thumbnails render client-side: flipping status to 'pending'
+    // is the whole action (the ModelCard effect picks it up). The old
+    // /regenerate-thumbnail route was a deliberate no-op.
+    setModels((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, thumbnail_status: 'pending' } : m))
+    );
   }, []);
 
   // Update a model's thumbnail in the grid after a client-side render (e.g.
@@ -178,47 +181,29 @@ export default function App() {
   // Collection CRUD handlers
   const handleCreateCollection = async (name: string, description: string, parentId: string | null) => {
     try {
-      const res = await apiFetch('/api/collections', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, description, parent_folder_id: parentId }),
-      });
-      if (res.ok) {
-        fetchCollections();  // Only needs to refresh collections list
-      } else {
-        const data = await res.json();
-        alert(data.error || 'Failed to create collection');
-      }
+      await apiCreateCollection(name, description, parentId);
+      fetchCollections();  // Only needs to refresh collections list
     } catch (err) {
       console.error('Create collection error:', err);
+      showError(errorMessage(err) || 'Failed to create collection');
     }
   };
 
   const handleRenameCollection = async (id: string, name: string) => {
     try {
-      const res = await apiFetch(`/api/collections/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
-      });
-      if (res.ok) {
-        fetchCollections();  // Only needs to refresh collections list
-      } else {
-        const data = await res.json();
-        alert(data.error || 'Failed to rename collection');
-      }
+      await apiRenameCollection(id, name);
+      fetchCollections();  // Only needs to refresh collections list
     } catch (err) {
       console.error('Rename collection error:', err);
+      showError(errorMessage(err) || 'Failed to rename collection');
     }
   };
 
   const handleDeleteCollection = async (id: string) => {
     try {
-      const res = await apiFetch(`/api/collections/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        if (selectedCollectionId === id) setSelectedCollectionId(null);
-        fetchCollections();  // Only needs to refresh collections list
-      }
+      await apiDeleteCollection(id);
+      if (selectedCollectionId === id) setSelectedCollectionId(null);
+      fetchCollections();  // Only needs to refresh collections list
     } catch (err) {
       console.error('Delete collection error:', err);
     }
@@ -417,19 +402,28 @@ export default function App() {
                     </button>
 
                     <div className="flex items-center gap-1">
-                      {Array.from({ length: pagination.totalPages }, (_, i) => i + 1).map((p) => (
-                        <button
-                          key={p}
-                          onClick={() => setCurrentPage(p)}
-                          className={`w-7 h-7 rounded-lg text-xs font-mono font-medium transition-colors ${
-                            p === currentPage
-                              ? 'bg-blue-600 text-white font-bold'
-                              : 'text-neutral-400 hover:text-white hover:bg-[#202028]'
-                          }`}
-                        >
-                          {p}
-                        </button>
-                      ))}
+                      {(() => {
+                        // Window to ~5 buttons around the current page so a
+                        // large vault doesn't render one button per page.
+                        const total = pagination.totalPages;
+                        const start = Math.max(1, Math.min(currentPage - 2, total - 4));
+                        const end = Math.min(total, start + 4);
+                        const pages = [];
+                        for (let p = start; p <= end; p++) pages.push(p);
+                        return pages.map((p) => (
+                          <button
+                            key={p}
+                            onClick={() => setCurrentPage(p)}
+                            className={`w-7 h-7 rounded-lg text-xs font-mono font-medium transition-colors ${
+                              p === currentPage
+                                ? 'bg-blue-600 text-white font-bold'
+                                : 'text-neutral-400 hover:text-white hover:bg-[#202028]'
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ));
+                      })()}
                     </div>
 
                     <button
@@ -506,6 +500,13 @@ export default function App() {
               fetchCollections();
             }}
           />
+      )}
+
+      {/* Error toast */}
+      {errorToast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-2.5 bg-red-950/90 border border-red-700/60 text-red-200 rounded-xl text-xs font-semibold shadow-xl flex items-center gap-2 z-50">
+          <span>{errorToast}</span>
+        </div>
       )}
     </div>
   );

@@ -26,12 +26,13 @@ import {
   Eye,
   Star,
   Upload,
+  AlertTriangle,
 } from 'lucide-react';
 import { ModelFile, CollectionItem } from '../types';
 import { Dropdown } from './Dropdown';
 import { MultiSelectDropdown } from './MultiSelectDropdown';
 import { invoke } from '@tauri-apps/api/core';
-import { apiFetch, apiSaveThumbnail, fetchFileAsBlobUrl, apiAddModelFiles, apiGetTags, apiAddTag } from '../utils/api';
+import { apiGetModelDetail, apiUpdateModel, apiDeleteModel, apiDeleteModelFile, apiToggleFavorite, apiAddModelToCollection, apiRemoveModelFromCollection, apiSaveThumbnail, fetchFileAsBlobUrl, apiAddModelFiles, apiGetTags, apiAddTag, errorMessage } from '../utils/api';
 import { useModelViewerScene, MeshStats } from '../hooks/useModelViewerScene';
 
 const is3DFile = (file: ModelFile) =>
@@ -80,7 +81,20 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
   const [loadingMesh, setLoadingMesh] = useState(false);
   const [meshError, setMeshError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [saveToast, setSaveToast] = useState<{ message: string; kind: 'success' | 'error' } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Single toast timer: overlapping toasts replace each other instead of
+  // stacking timers that clear the wrong message early.
+  const showToast = useCallback((message: string, kind: 'success' | 'error' = 'success', ms = kind === 'error' ? 4000 : 2500) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setSaveToast({ message, kind });
+    toastTimerRef.current = setTimeout(() => setSaveToast(null), ms);
+  }, []);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   // 3D Canvas states
   const [wireframe, setWireframe] = useState(false);
@@ -129,30 +143,35 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
     loadActiveMesh,
   } = useModelViewerScene(mountRef);
 
+  // Monotonic counter so a slow fetch can't commit after modelId changes or
+  // the modal unmounts.
+  const fetchGenerationRef = useRef(0);
+
   // Fetch model details
   const fetchModel = async () => {
+    const generation = ++fetchGenerationRef.current;
     try {
       setLoading(true);
-      const res = await apiFetch(`/api/models/${modelId}`);
-      if (!res.ok) throw new Error('Failed to load model details');
-      const data = await res.json();
-      setModel(data.model);
-      setEditTitle(data.model.title);
-      setEditDesc(data.model.description || '');
-      setEditTags(data.model.tags ? [...data.model.tags] : []);
+      const data = await apiGetModelDetail(modelId);
+      if (generation !== fetchGenerationRef.current) return;
+      setModel(data);
+      setEditTitle(data.title);
+      setEditDesc(data.description || '');
+      setEditTags(data.tags ? [...data.tags] : []);
 
-      if (data.model.files && data.model.files.length > 0) {
+      if (data.files && data.files.length > 0) {
         setSelectedFileId((prev) => {
-          if (prev && data.model.files.some((f: ModelFile) => f.id === prev)) {
+          if (prev && data.files.some((f: ModelFile) => f.id === prev)) {
             return prev;
           }
-          const primary = data.model.files.find((f: ModelFile) => f.is_primary_3d === 1 && is3DFile(f))
-            || data.model.files.find((f: ModelFile) => is3DFile(f));
+          const primary = data.files.find((f: ModelFile) => f.is_primary_3d === 1 && is3DFile(f))
+            || data.files.find((f: ModelFile) => is3DFile(f));
           return primary ? primary.id : null;
         });
       }
     } catch (err: any) {
-      setError(err.message);
+      if (generation !== fetchGenerationRef.current) return;
+      setError(errorMessage(err) || 'Failed to load model details');
     } finally {
       setLoading(false);
     }
@@ -183,7 +202,7 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
       setNewTagName('');
       fetchAllTags();
     } catch (err: any) {
-      alert(err.message || 'Failed to add tag');
+      showToast(err.message || 'Failed to add tag', 'error');
     }
   };
 
@@ -250,11 +269,10 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
 
       const { thumbnail_path: newThumbPath } = await apiSaveThumbnail(model.id, dataUrl);
 
-      setSaveToast('Custom thumbnail angle saved successfully!');
+      showToast('Custom thumbnail angle saved successfully!', 'success', 3000);
       onModelUpdated(newThumbPath);
-      setTimeout(() => setSaveToast(null), 3000);
     } catch (err: any) {
-      alert(err.message || 'Error saving thumbnail snapshot');
+      showToast(err.message || 'Error saving thumbnail snapshot', 'error');
     } finally {
       setIsCapturingThumb(false);
     }
@@ -264,12 +282,9 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
   const handleToggleFavorite = async () => {
     if (!model) return;
     try {
-      const res = await apiFetch(`/api/models/${model.id}/favorite`, { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        setModel((prev) => (prev ? { ...prev, is_favorited: data.is_favorited } : null));
-        onModelUpdated();
-      }
+      const data = await apiToggleFavorite(model.id);
+      setModel((prev) => (prev ? { ...prev, is_favorited: data.is_favorited } : null));
+      onModelUpdated();
     } catch (err) {
       console.error('Favorite error:', err);
     }
@@ -279,20 +294,12 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
   const handleAddToCollection = async () => {
     if (!model || !selectedCollectionToAdd) return;
     try {
-      const res = await apiFetch(`/api/collections/${selectedCollectionToAdd}/models`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model_id: model.id }),
-      });
-
-      if (res.ok) {
-        setSaveToast('Model added to collection');
-        fetchModel();
-        onModelUpdated();
-        setTimeout(() => setSaveToast(null), 2500);
-      }
+      await apiAddModelToCollection(selectedCollectionToAdd, model.id);
+      showToast('Model added to collection');
+      fetchModel();
+      onModelUpdated();
     } catch (err: any) {
-      alert(err.message);
+      showToast(errorMessage(err), 'error');
     }
   };
 
@@ -300,18 +307,12 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
   const handleRemoveFromCollection = async (collectionId: string) => {
     if (!model) return;
     try {
-      const res = await apiFetch(`/api/collections/${collectionId}/models/${model.id}`, {
-        method: 'DELETE',
-      });
-
-      if (res.ok) {
-        setSaveToast('Model removed from collection');
-        fetchModel();
-        onModelUpdated();
-        setTimeout(() => setSaveToast(null), 2500);
-      }
+      await apiRemoveModelFromCollection(collectionId, model.id);
+      showToast('Model removed from collection');
+      fetchModel();
+      onModelUpdated();
     } catch (err: any) {
-      alert(err.message || 'Error removing from collection');
+      showToast(errorMessage(err) || 'Error removing from collection', 'error');
     }
   };
 
@@ -319,18 +320,11 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
   const handleSetPrimaryFile = async (fileId: string) => {
     if (!model) return;
     try {
-      const res = await apiFetch(`/api/models/${model.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ primary_file_id: fileId }),
-      });
-
-      if (res.ok) {
-        fetchModel();
-        onModelUpdated();
-      }
+      await apiUpdateModel(model.id, { primaryFileId: fileId });
+      fetchModel();
+      onModelUpdated();
     } catch (err: any) {
-      alert(err.message);
+      showToast(errorMessage(err), 'error');
     }
   };
 
@@ -339,25 +333,17 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
     e.preventDefault();
     if (!model) return;
     try {
-      const res = await apiFetch(`/api/models/${model.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: editTitle,
-          description: editDesc,
-          tags: editTags.join(','),
-        }),
+      await apiUpdateModel(model.id, {
+        title: editTitle,
+        description: editDesc,
+        tags: editTags.join(','),
       });
-
-      if (res.ok) {
-        setIsEditing(false);
-        setSaveToast('Model details updated');
-        fetchModel();
-        onModelUpdated();
-        setTimeout(() => setSaveToast(null), 2500);
-      }
+      setIsEditing(false);
+      showToast('Model details updated');
+      fetchModel();
+      onModelUpdated();
     } catch (err: any) {
-      alert(err.message);
+      showToast(errorMessage(err), 'error');
     }
   };
 
@@ -369,21 +355,13 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
   // the `add_model_files` IPC command (see `apiAddModelFiles`).
   const handleFileUpload = async () => {
     try {
-      const res = await apiFetch(`/api/models/${modelId}/files`, {
-        method: 'POST',
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Upload failed');
-      }
-
+      const result = await apiAddModelFiles(modelId);
+      if (result.cancelled) return; // user cancelled the dialog — silent no-op
       await fetchModel();
       onModelUpdated();
-      setSaveToast('Files added successfully');
-      setTimeout(() => setSaveToast(null), 2500);
+      showToast('Files added successfully');
     } catch (err: any) {
-      alert(err.message || 'Error uploading files');
+      showToast(errorMessage(err) || 'Error uploading files', 'error');
     }
   };
 
@@ -392,13 +370,11 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
     if (!model) return;
 
     try {
-      const res = await apiFetch(`/api/models/${model.id}`, { method: 'DELETE' });
-      if (res.ok) {
-        onModelUpdated();
-        onClose();
-      }
+      await apiDeleteModel(model.id);
+      onModelUpdated();
+      onClose();
     } catch (err: any) {
-      alert(err.message);
+      showToast(errorMessage(err), 'error');
     }
   };
 
@@ -407,14 +383,12 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
     if (!model) return;
 
     try {
-      const res = await apiFetch(`/api/models/${model.id}/files/${fileId}`, { method: 'DELETE' });
-      if (res.ok) {
-        if (selectedFileId === fileId) setSelectedFileId(null);
-        await fetchModel();
-        onModelUpdated();
-      }
+      await apiDeleteModelFile(model.id, fileId);
+      if (selectedFileId === fileId) setSelectedFileId(null);
+      await fetchModel();
+      onModelUpdated();
     } catch (err: any) {
-      alert(err.message || 'Error deleting file');
+      showToast(errorMessage(err) || 'Error deleting file', 'error');
     }
   };
 
@@ -444,13 +418,12 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
         sourcePath: file.file_path,
         destPath,
       });
-      setSaveToast(`Saved ${file.original_name}`);
-      setTimeout(() => setSaveToast(null), 2500);
+      showToast(`Saved ${file.original_name}`);
     } catch (err: any) {
       // Tauri invoke rejections are often raw strings, not Error objects,
       // so `err.message` is undefined and the fallback would hide the real cause.
       const detail = (typeof err === 'string' ? err : (err?.message || err?.toString?.() || String(err)));
-      alert(`Error downloading file: ${detail}`);
+      showToast(`Error downloading file: ${detail}`, 'error');
     }
   };
 
@@ -593,9 +566,15 @@ export const ModelViewerModal: React.FC<ModelViewerModalProps> = ({
               </div>
 
               {saveToast && (
-                <div className="absolute top-16 left-1/2 -translate-x-1/2 px-4 py-2 bg-emerald-950/90 border border-emerald-700/60 text-emerald-200 rounded-xl text-xs font-semibold shadow-xl flex items-center gap-2 z-30">
-                  <Check className="w-4 h-4 text-emerald-400" />
-                  <span>{saveToast}</span>
+                <div className={`absolute top-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl text-xs font-semibold shadow-xl flex items-center gap-2 z-30 ${
+                  saveToast.kind === 'error'
+                    ? 'bg-red-950/90 border border-red-700/60 text-red-200'
+                    : 'bg-emerald-950/90 border border-emerald-700/60 text-emerald-200'
+                }`}>
+                  {saveToast.kind === 'error'
+                    ? <AlertTriangle className="w-4 h-4 text-red-400" />
+                    : <Check className="w-4 h-4 text-emerald-400" />}
+                  <span>{saveToast.message}</span>
                 </div>
               )}
             </div>

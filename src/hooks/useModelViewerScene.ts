@@ -129,14 +129,19 @@ export function useModelViewerScene(mountRef: RefObject<HTMLDivElement | null>) 
 
   const calculateMeshVolume = useCallback((geometry: THREE.BufferGeometry): number => {
     let position: THREE.BufferAttribute;
+    let tempGeometry: THREE.BufferGeometry | null = null;
     if (geometry.index) {
       const nonIndexed = geometry.toNonIndexed();
+      tempGeometry = nonIndexed;
       position = nonIndexed.attributes.position as THREE.BufferAttribute;
     } else {
       position = geometry.attributes.position as THREE.BufferAttribute;
     }
 
-    if (!position) return 0;
+    if (!position) {
+      tempGeometry?.dispose();
+      return 0;
+    }
 
     let totalVolume = 0;
     const p1 = new THREE.Vector3();
@@ -150,6 +155,7 @@ export function useModelViewerScene(mountRef: RefObject<HTMLDivElement | null>) 
       totalVolume += p1.dot(p2.clone().cross(p3)) / 6.0;
     }
 
+    tempGeometry?.dispose();
     return Math.abs(totalVolume); // in mm³
   }, []);
 

@@ -1,7 +1,7 @@
 import { X, Plus, Trash2 } from 'lucide-react';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { TagItem } from '../types';
-import { apiFetch } from '../utils/api';
+import { apiGetTags, apiAddTag, apiDeleteTag, errorMessage } from '../utils/api';
 
 interface TagsModalProps {
   onClose: () => void;
@@ -32,6 +32,19 @@ export const TagsModal: React.FC<TagsModalProps> = ({
 }) => {
   const [newTagName, setNewTagName] = useState('');
   const [tags, setTags] = useState<TagItem[]>([]);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+  const errorToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Inline error toast: one timer, replaced on each new error.
+  const showError = (message: string) => {
+    if (errorToastTimerRef.current) clearTimeout(errorToastTimerRef.current);
+    setErrorToast(message);
+    errorToastTimerRef.current = setTimeout(() => setErrorToast(null), 4000);
+  };
+
+  useEffect(() => () => {
+    if (errorToastTimerRef.current) clearTimeout(errorToastTimerRef.current);
+  }, []);
 
   // Fetch tags when modal opens
   useEffect(() => {
@@ -42,11 +55,8 @@ export const TagsModal: React.FC<TagsModalProps> = ({
 
   async function fetchTags() {
     try {
-      const res = await apiFetch('/api/tags');
-      if (res.ok) {
-        const data = await res.json();
-        setTags(data.tags || []);
-      }
+      const data = await apiGetTags();
+      setTags(data || []);
     } catch (err) {
       console.error('Error fetching tags:', err);
     }
@@ -54,25 +64,20 @@ export const TagsModal: React.FC<TagsModalProps> = ({
 
   // Handle adding a new tag
   async function handleAddTag() {
-    if (!newTagName.trim()) return;
-    
-    try {
-      const res = await apiFetch('/api/tags', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newTagName }),
-      });
+    const name = newTagName.trim();
+    if (!name) {
+      showError('Tag name is required and must be a non-empty string.');
+      return;
+    }
 
-      if (res.ok) {
-        setNewTagName('');
-        fetchTags();        // Refresh the list
-        onTagsChanged();    // Notify parent so the main page sees it too
-      } else {
-        const data = await res.json();
-        alert(data.error || 'Failed to add tag');
-      }
+    try {
+      await apiAddTag(name);
+      setNewTagName('');
+      fetchTags();        // Refresh the list
+      onTagsChanged();    // Notify parent so the main page sees it too
     } catch (err) {
       console.error('Add tag error:', err);
+      showError(errorMessage(err) || 'Failed to add tag');
     }
   }
 
@@ -82,16 +87,12 @@ export const TagsModal: React.FC<TagsModalProps> = ({
     e.stopPropagation();
     
     try {
-      const res = await apiFetch(`/api/tags/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        fetchTags();        // Refresh the list
-        onTagsChanged();    // Notify parent so the main page sees it too
-      } else {
-        const data = await res.json();
-        alert(data.error || 'Failed to delete tag');
-      }
+      await apiDeleteTag(id);
+      fetchTags();        // Refresh the list
+      onTagsChanged();    // Notify parent so the main page sees it too
     } catch (err) {
       console.error('Delete tag error:', err);
+      showError(errorMessage(err) || 'Failed to delete tag');
     }
   }
 
@@ -155,8 +156,7 @@ export const TagsModal: React.FC<TagsModalProps> = ({
               {tags.map((tag) => (
                 <div
                   key={tag.id}
-                  onClick={() => handleDeleteTag(tag.id)}
-                  className="group flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#1e1e26]/60 hover:bg-[#22222c] border border-transparent hover:border-[#3a3a44] transition-all cursor-pointer"
+                  className="group flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#1e1e26]/60 hover:bg-[#22222c] border border-transparent hover:border-[#3a3a44] transition-all"
                 >
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-neutral-200">#{tag.name}</span>
@@ -187,6 +187,13 @@ export const TagsModal: React.FC<TagsModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Error toast */}
+      {errorToast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-2.5 bg-red-950/90 border border-red-700/60 text-red-200 rounded-xl text-xs font-semibold shadow-xl z-50">
+          {errorToast}
+        </div>
+      )}
     </div>
   );
 }

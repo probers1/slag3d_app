@@ -34,24 +34,32 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [folderResult, setFolderResult] = useState<FolderImportResult | null>(null);
 
   const handlePickFiles = async () => {
-    const paths = await pickFiles(true, MODEL_FILE_FILTERS);
-    if (!paths.length) return;
-    setSelectedPaths((prev) => [...prev, ...paths]);
-    const titleSource = paths.find((p) => !p.toLowerCase().endsWith('.pdf')) || paths[0];
-    if (!title && titleSource) {
-      const filename = titleSource.split(/[/\\]/).pop() || '';
-      const nameWithoutExt = filename.replace(/\.[^.]+$/, '');
-      setTitle(nameWithoutExt);
+    try {
+      const paths = await pickFiles(true, MODEL_FILE_FILTERS);
+      if (!paths.length) return;
+      setSelectedPaths((prev) => [...prev, ...paths]);
+      const titleSource = paths.find((p) => !p.toLowerCase().endsWith('.pdf')) || paths[0];
+      if (!title && titleSource) {
+        const filename = titleSource.split(/[/\\]/).pop() || '';
+        const nameWithoutExt = filename.replace(/\.[^.]+$/, '');
+        setTitle(nameWithoutExt);
+      }
+    } catch (err: any) {
+      setUploadError({ message: err?.message || 'Could not open the file picker', type: 'file' });
     }
   };
 
   const handlePickFolder = async () => {
-    const path = await pickFolder();
-    if (!path) return;
-    setFolderPath(path);
-    setFolderResult(null);
-    const name = path.split(/[/\\]/).pop() || '';
-    if (!title) setTitle(name);
+    try {
+      const path = await pickFolder();
+      if (!path) return;
+      setFolderPath(path);
+      setFolderResult(null);
+      const name = path.split(/[/\\]/).pop() || '';
+      if (!title) setTitle(name);
+    } catch (err: any) {
+      setUploadError({ message: err?.message || 'Could not open the folder picker', type: 'file' });
+    }
   };
 
   const handleFolderSubmit = async () => {
