@@ -2,6 +2,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path};
 
+/// Upper bound on a single asset response. The URI-scheme API and read_file
+/// both hand the whole body to the webview in one piece (no streaming), so
+/// this caps per-request memory. Real assets served here are thumbnails and
+/// model files, far below this limit.
+pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Resolve a user-supplied path (which may be a `slag3d-asset://` URI, a
 /// Windows `http://slag3d-asset.localhost/` URI, or a bare `/uploads/...`
 /// path) to a canonical `PathBuf` within the uploads directory.

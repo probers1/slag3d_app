@@ -2,12 +2,7 @@ use std::fs;
 use tauri::{Manager, Runtime, UriSchemeContext};
 use tauri::http::{Request, Response, StatusCode};
 use mime_guess::from_path;
-use crate::services::path_util::resolve_upload_relative_path;
-
-/// Upper bound on a single asset response. The URI-scheme API hands the whole
-/// body to the webview in one piece (no streaming), so this caps per-request
-/// memory. Real assets served here are thumbnails, far below this limit.
-const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+use crate::services::path_util::{resolve_upload_relative_path, MAX_ASSET_BYTES};
 
 pub fn register_asset_protocol<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.register_uri_scheme_protocol("slag3d-asset", |ctx: UriSchemeContext<'_, R>, request: Request<Vec<u8>>| {
