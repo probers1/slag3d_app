@@ -8,7 +8,7 @@ A local, single-user desktop app for organising 3D printing assets. Built with T
 
 - **Model library** — import `.stl`, `.3mf`, `.obj` and PDF attachments; `.zip` / `.7z` archives are extracted automatically.
 - **3D viewer** — orbit controls, wireframe toggle, multi-file inspection, bounding-box dimensions, volume and filament weight estimate.
-- **PDF attachments** — opened inline with the OS WebView PDF viewer.
+- **PDF attachments** — opened inline in the in-app PDF viewer (`PdfViewerModal`).
 - **Organisation** — nested collections, tags, favourites, search and filters.
 - **Thumbnails** — rendered client-side with Three.js/WebGL through a serial render queue; no Puppeteer or headless browser.
 - **Backup & restore** — export/import the whole vault as one ZIP (database snapshot + uploads).
@@ -24,7 +24,7 @@ A local, single-user desktop app for organising 3D printing assets. Built with T
 | Frontend | React 19, TypeScript, Tailwind CSS 4, Vite 8 |
 | 3D | Three.js (`STLLoader`, `OBJLoader`, `3MFLoader`, `OrbitControls`) |
 | Backend | Rust: `rusqlite`, `zip`, `sevenz-rust`, `tauri-plugin-dialog` |
-| Database | SQLite (`vault.db`), WAL mode, schema v6 |
+| Database | SQLite (`vault.db`), WAL mode, schema v11 |
 
 ---
 
@@ -84,7 +84,7 @@ The app data directory is the OS application-data path (e.g. `~/.local/share/sla
 
 ```
 <app-data>/
-├── vault.db                 SQLite database (schema v6)
+├── vault.db                 SQLite database (schema v11)
 ├── uploads/
 │   ├── models/<id>/         imported model files
 │   ├── thumbnails/<id>.png  generated thumbnails
@@ -92,7 +92,7 @@ The app data directory is the OS application-data path (e.g. `~/.local/share/sla
 └── .backup-work/            backup export/import scratch space
 ```
 
-Migrations run on every startup in `src-tauri/src/db/schema.rs`. Schema v6 hard-deletes models; legacy `is_deleted` / `deleted_at` columns from the old web-server schema are dropped automatically. See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md).
+Migrations run on every startup in `src-tauri/src/db/schema.rs` (current schema v11): hard deletes replace the legacy soft-delete columns (v6), foreign keys cascade (v7), NULL-id tag rows are repaired (v9), and dead columns — `files.blob` (v10), `users.password_hash` / `users.role` (v11) — are dropped. See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md).
 
 ---
 

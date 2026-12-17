@@ -33,7 +33,7 @@ Keep new file access on these helpers rather than adding ad-hoc `starts_with()` 
 
 ## File reads and downloads
 
-- `read_file` validates the path and returns raw bytes over IPC; the frontend builds a blob URL (`fetchFileAsBlobUrl` handles ArrayBuffer, JSON byte arrays and base64 transports).
+- `read_file` validates the path and returns raw bytes over IPC; files larger than `MAX_ASSET_BYTES` (64 MB, `services/path_util.rs`) are rejected, and the asset protocol handler applies the same cap. The frontend builds a blob URL (`fetchFileAsBlobUrl` handles ArrayBuffer, JSON byte arrays and base64 transports).
 - Downloads use the native save dialog plus `save_downloaded_file`, which validates the source path and copies it to the user-chosen destination. Anchor-click downloads are not used (they fail silently on Linux AppImage).
 - PDF attachments are rendered in `PdfViewerModal` from a blob with `application/pdf` MIME.
 
@@ -51,7 +51,7 @@ There is currently **no size cap on model archive extraction** — extract untru
 
 - Single shared connection with WAL mode and a 5-second `busy_timeout`.
 - All queries use parameter binding; multi-step writes use transactions (`update_model`, imports, deletes).
-- Schema v6 hard-deletes models; legacy soft-delete columns are dropped on startup.
+- Schema v11: hard deletes (v6), cascading foreign keys (v7), dead columns dropped (v10–v11); migrations run on every startup.
 - The fixed `DEFAULT_USER_ID` stands in for the single local user; there are no account or session tables.
 
 ## Backup & restore
@@ -63,7 +63,7 @@ There is currently **no size cap on model archive extraction** — extract untru
 
 ## WebView CSP and capabilities
 
-The live CSP is in `src-tauri/tauri.conf.json` (`security.csp` / `devCsp`) — read that file rather than any copied snippet. It permits the asset scheme, blob URLs and localhost dev origins; `'unsafe-inline'` / `'unsafe-eval'` are required by the existing frontend and Three.js.
+The live CSP is in `src-tauri/tauri.conf.json` (`security.csp` / `devCsp`) — read that file rather than any copied snippet. It permits the asset scheme, blob URLs and localhost dev origins. `script-src` is `'self'` only — no `unsafe-eval`, no remote scripts; `style-src` keeps `'unsafe-inline'` for the existing frontend.
 
 `src-tauri/capabilities/default.json` grants `core:default`, `dialog:default`, `dialog:allow-open` and `dialog:allow-save` to the main window. File access is performed by Rust commands, not the Tauri `fs` plugin.
 
