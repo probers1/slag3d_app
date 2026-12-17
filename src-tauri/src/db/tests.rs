@@ -5,7 +5,7 @@ fn test_db_init_and_migrations() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     init_schema(&conn).unwrap();
     let version: i32 = conn.query_row("SELECT version FROM schema_versions WHERE id = 1", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 11);
 }
 
 #[test]
@@ -55,8 +55,8 @@ fn test_model_delete_cascades_dependent_rows() {
         rusqlite::params!["m1", crate::db::schema::DEFAULT_USER_ID, "Test"],
     ).unwrap();
     conn.execute(
-        "INSERT INTO files (id, model_id, filename, original_name, mime_type, file_size, blob, file_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params!["f1", "m1", "a.stl", "a.stl", "model/stl", 10, "", "/tmp/a.stl"],
+        "INSERT INTO files (id, model_id, filename, original_name, mime_type, file_size, file_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params!["f1", "m1", "a.stl", "a.stl", "model/stl", 10, "/tmp/a.stl"],
     ).unwrap();
     conn.execute(
         "INSERT INTO tags (id, name) VALUES (?1, ?2)",
@@ -134,7 +134,7 @@ fn test_v6_vault_migrates_to_v7_foreign_keys() {
     init_schema(&conn).unwrap();
 
     let version: i32 = conn.query_row("SELECT version FROM schema_versions WHERE id = 1", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 11);
 
     // The migration must keep the data intact while adding the FK.
     let (title, file_id): (String, String) = conn
@@ -147,14 +147,26 @@ fn test_v6_vault_migrates_to_v7_foreign_keys() {
     assert_eq!(title, "Legacy");
     assert_eq!(file_id, "f1");
 
-    // Verify the blob column was added by migration v8
+    // Migration v10 must have dropped the blob column again.
     let has_blob: bool = conn
         .prepare("PRAGMA table_info(files)")
         .unwrap()
         .query_map([], |row| row.get::<_, String>(1))
         .unwrap()
         .any(|name| name.unwrap() == "blob");
-    assert!(has_blob, "migration v8 should add blob column to files table");
+    assert!(!has_blob, "migration v10 should drop the blob column from files table");
+
+    // Migration v11 must have dropped the vestigial users columns.
+    let user_cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(users)")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(!user_cols.iter().any(|c| c == "password_hash"), "migration v11 should drop users.password_hash");
+    assert!(!user_cols.iter().any(|c| c == "role"), "migration v11 should drop users.role");
+    assert!(user_cols.iter().any(|c| c == "username"), "users.username should survive");
 }
 
 #[test]

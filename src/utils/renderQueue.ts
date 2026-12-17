@@ -70,5 +70,11 @@ export function getQueueDepth(): number {
 }
 
 export function cancelRender(modelId: string): void {
+  // Drop queued jobs for this model.
   queue = queue.filter((j) => j.modelId !== modelId);
+  // The cancelled job may still be in flight; release the renderer's dedupe
+  // slot so a later re-enqueue isn't silently dropped.
+  import('./clientThumbnailRenderer')
+    .then((m) => m.releaseRender(modelId))
+    .catch(() => {});
 }

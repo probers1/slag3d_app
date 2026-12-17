@@ -7,6 +7,12 @@ import { apiSaveThumbnail, fetchFileAsBlobUrl } from './api';
 // Cache of model IDs currently being processed client-side to prevent duplicates
 const renderingQueue = new Set<string>();
 
+// Release the dedupe slot for a model. cancelRender calls this so a re-enqueue
+// after cancellation isn't silently dropped while the old job is finishing.
+export function releaseRender(modelId: string): void {
+  renderingQueue.delete(modelId);
+}
+
 // Shared offscreen WebGL renderer and scene instance.
 // Reusing a single WebGL context avoids context churn and prevents hitting
 // the browser limit (usually 8-16 active WebGL contexts).
@@ -79,33 +85,35 @@ export async function renderThumbnailInBrowser(
 
     const fitAndRender = async (object: THREE.Object3D) => {
       scene.add(object);
+      try {
+        const box = new THREE.Box3().setFromObject(object);
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
 
-      const box = new THREE.Box3().setFromObject(object);
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
+        object.position.x += -center.x;
+        object.position.y += -center.y;
+        object.position.z += -center.z;
 
-      object.position.x += -center.x;
-      object.position.y += -center.y;
-      object.position.z += -center.z;
+        const maxDim = Math.max(size.x, size.y, size.z) || 10;
+        const fov = 45 * (Math.PI / 180);
+        const cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.35;
 
-      const maxDim = Math.max(size.x, size.y, size.z) || 10;
-      const fov = 45 * (Math.PI / 180);
-      const cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2)) * 1.35;
+        camera.position.set(cameraZ * 0.75, cameraZ * 0.55, cameraZ * 0.85);
+        camera.lookAt(0, 0, 0);
 
-      camera.position.set(cameraZ * 0.75, cameraZ * 0.55, cameraZ * 0.85);
-      camera.lookAt(0, 0, 0);
+        renderer.render(scene, camera);
 
-      renderer.render(scene, camera);
+        const dataUrl = canvas.toDataURL('image/png');
 
-      const dataUrl = canvas.toDataURL('image/png');
-
-      const { thumbnail_path } = await apiSaveThumbnail(modelId, dataUrl);
-      if (onComplete && thumbnail_path) {
-        onComplete(thumbnail_path);
+        const { thumbnail_path } = await apiSaveThumbnail(modelId, dataUrl);
+        if (onComplete && thumbnail_path) {
+          onComplete(thumbnail_path);
+        }
+      } finally {
+        // Detach object from the shared scene even if rendering or saving throws,
+        // so a failed render can't leak meshes into the shared scene.
+        scene.remove(object);
       }
-
-      // Detach object from the shared scene after rendering
-      scene.remove(object);
     };
 
     if (ext === 'stl') {

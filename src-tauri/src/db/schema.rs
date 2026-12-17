@@ -21,8 +21,6 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
             username TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin')),
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );",
@@ -57,7 +55,6 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             width INTEGER NOT NULL DEFAULT 800,
             height INTEGER NOT NULL DEFAULT 600,
             is_primary_3d INTEGER NOT NULL DEFAULT 0 CHECK(is_primary_3d IN (0,1)),
-            blob TEXT, -- Base64-encoded read_file result for cached thumbnail rendering
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (model_id) REFERENCES models(id) ON DELETE CASCADE
         );",
@@ -135,8 +132,8 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
 
     // Migration v5: ensure default user exists
     conn.execute(
-        "INSERT OR IGNORE INTO users (id, username, password_hash, role) VALUES (?1, ?2, ?3, ?4)",
-        [&DEFAULT_USER_ID, "", "", "user"],
+        "INSERT OR IGNORE INTO users (id, username) VALUES (?1, ?2)",
+        [&DEFAULT_USER_ID, ""],
     )?;
 
     // Migration v6: the v5 schema carried `is_deleted`/`deleted_at` columns
@@ -150,26 +147,14 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     // SQLite 3.35+ supports ALTER TABLE ... DROP COLUMN. rusqlite 0.31 ships
     // with SQLite 3.31+ (bundled), so DROP COLUMN is available on every
     // supported platform.
-    drop_soft_delete_columns(conn, "models")?;
-    drop_soft_delete_columns(conn, "files")?;
-    drop_soft_delete_columns(conn, "collections")?;
-    drop_soft_delete_columns(conn, "users")?;
+    for table in ["models", "files", "collections", "users"] {
+        drop_columns_if_present(conn, table, &["is_deleted", "deleted_at"])?;
+    }
 
     // Migration v7: declare foreign keys that the pre-v7 schema omitted, so
     // deletes cascade structurally instead of relying on hand-written cleanup
     // in individual commands (delete_model, delete_collection, ...).
     migrate_foreign_keys(conn)?;
-
-    // Migration v8: add blob column to files table for caching read_file results
-    // in the viewer. This avoids repeated Tauri IPC fetches when re-rendering
-    // the same model.
-    let mut stmt = conn.prepare("PRAGMA table_info(files)")?;
-    let names: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<Vec<_>, _>>()?;
-    if !names.iter().any(|c| c == "blob") {
-        conn.execute_batch("ALTER TABLE files ADD COLUMN blob TEXT")?;
-    }
 
     // Migration v9: repair tags rows with a NULL id. `add_tag` used to insert
     // without an id, and SQLite permits NULL in a TEXT PRIMARY KEY, so those
@@ -187,31 +172,37 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         )?;
     }
 
-    // Set schema version to 9 (upsert)
+    // Migration v10: drop the blob column from files. It was added in v8 to
+    // cache read_file results, but no code ever wrote to it - it was always
+    // NULL, and every list query carried it across IPC for nothing.
+    drop_columns_if_present(conn, "files", &["blob"])?;
+
+    // Migration v11: drop the vestigial password_hash/role columns from users.
+    // The app has a single default user and no auth; nothing ever reads or
+    // writes these columns outside the schema definition itself.
+    drop_columns_if_present(conn, "users", &["password_hash", "role"])?;
+
+    // Set schema version to 11 (upsert)
     conn.execute_batch(
-        "INSERT INTO schema_versions (id, version) VALUES (1, 9)
-         ON CONFLICT(id) DO UPDATE SET version = 9;",
+        "INSERT INTO schema_versions (id, version) VALUES (1, 11)
+         ON CONFLICT(id) DO UPDATE SET version = 11;",
     )?;
 
     Ok(())
 }
 
-/// Drop `is_deleted` / `deleted_at` columns from `table` if they exist.
-/// Safe to call on tables that don't have the columns (no-op).
-fn drop_soft_delete_columns(conn: &Connection, table: &str) -> Result<()> {
-    // PRAGMA table_info returns columns: cid, name, type, notnull, dflt_value, pk
-    // The column name is at index 1 (name), not 0 (cid).
+/// Drop the given columns from a table if they exist (no-op otherwise).
+/// SQLite 3.35+ supports ALTER TABLE ... DROP COLUMN; rusqlite's bundled
+/// SQLite is well past that.
+fn drop_columns_if_present(conn: &Connection, table: &str, columns: &[&str]) -> Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
     let names: Vec<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
 
-    for col in ["is_deleted", "deleted_at"] {
+    for col in columns {
         if names.iter().any(|c| c == col) {
-            conn.execute_batch(&format!(
-                "ALTER TABLE {} DROP COLUMN {}",
-                table, col
-            ))?;
+            conn.execute_batch(&format!("ALTER TABLE {} DROP COLUMN {}", table, col))?;
         }
     }
     Ok(())
