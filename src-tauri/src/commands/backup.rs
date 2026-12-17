@@ -55,7 +55,8 @@ pub async fn import_backup(app: AppHandle, archive_path: String) -> Result<Backu
     }
 
     let mut conn = get_db_connection(&app)?;
-    if db_schema_version > schema_version(&conn) {
+    let live_schema = schema_version(&conn).map_err(|e| AppError::from(e.to_string()))?;
+    if db_schema_version > live_schema {
         let _ = fs::remove_dir_all(&work);
         return Err(AppError::from(format!(
             "Backup needs a newer SLAG3D version (schema v{}); update the app first.",

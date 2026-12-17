@@ -108,29 +108,38 @@ pub async fn rename_collection(app: AppHandle, id: String, name: String) -> Resu
     let now = chrono::Utc::now().to_rfc3339();
     let user_id = DEFAULT_USER_ID.to_string();
 
-    conn.execute(
+    let rows = conn.execute(
         "UPDATE collections SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?",
         rusqlite::params![&name, &now, &id, &user_id],
     ).map_err(|e| AppError::from(e.to_string()))?;
+    if rows == 0 {
+        return Err(AppError::from("Collection not found".to_string()));
+    }
 
     Ok(())
 }
 
 #[tauri::command]
 pub async fn delete_collection(app: AppHandle, id: String) -> Result<(), AppError> {
-    let conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
+    let mut conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
     let user_id = DEFAULT_USER_ID.to_string();
 
+    // All three mutations must succeed or fail together: a partial delete
+    // would leave orphaned sub-folders or dangling membership rows.
+    let tx = conn.transaction().map_err(|e| AppError::from(e.to_string()))?;
+
     // Re-parent any sub-folders to the deleted folder's parent (or NULL if root) to prevent orphaned collections
-    conn.execute(
+    tx.execute(
         "UPDATE collections SET parent_folder_id = (SELECT parent_folder_id FROM collections WHERE id = ?1) WHERE parent_folder_id = ?1",
         rusqlite::params![&id],
     ).map_err(|e| AppError::from(e.to_string()))?;
 
     // Delete collection models first
-    conn.execute("DELETE FROM collection_models WHERE collection_id = ?", rusqlite::params![&id]).map_err(|e| AppError::from(e.to_string()))?;
+    tx.execute("DELETE FROM collection_models WHERE collection_id = ?", rusqlite::params![&id]).map_err(|e| AppError::from(e.to_string()))?;
     // Delete collection
-    conn.execute("DELETE FROM collections WHERE id = ? AND user_id = ?", rusqlite::params![&id, &user_id]).map_err(|e| AppError::from(e.to_string()))?;
+    tx.execute("DELETE FROM collections WHERE id = ? AND user_id = ?", rusqlite::params![&id, &user_id]).map_err(|e| AppError::from(e.to_string()))?;
+
+    tx.commit().map_err(|e| AppError::from(e.to_string()))?;
 
     Ok(())
 }

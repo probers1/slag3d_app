@@ -98,13 +98,12 @@ pub fn model_count(conn: &Connection) -> Result<u64, BackupError> {
     Ok(n.max(0) as u64)
 }
 
-pub fn schema_version(conn: &Connection) -> i64 {
+pub fn schema_version(conn: &Connection) -> Result<i64, BackupError> {
     conn.query_row(
         "SELECT version FROM schema_versions WHERE id = 1",
         [],
         |r| r.get(0),
-    )
-    .unwrap_or(0)
+    ).map_err(BackupError::from)
 }
 
 /// Quote a path for use as a SQL string literal. VACUUM INTO's argument does
@@ -171,7 +170,7 @@ pub fn write_backup_archive(
         format_version: BACKUP_FORMAT_VERSION,
         created_at: Utc::now().to_rfc3339(),
         app_version: app_version.to_string(),
-        schema_version: schema_version(live_db),
+        schema_version: schema_version(live_db)?,
         model_count: model_count(live_db)?,
     };
 
@@ -329,7 +328,7 @@ pub fn validate_backup_db(db_path: &Path) -> Result<(i64, u64), BackupError> {
             check
         )));
     }
-    Ok((schema_version(&conn), model_count(&conn)?))
+    Ok((schema_version(&conn)?, model_count(&conn)?))
 }
 
 /// Copy a backed-up database into the live connection. SQLite wraps this in a
