@@ -5,7 +5,7 @@ use crate::commands::{
 use crate::db::schema::DEFAULT_USER_ID;
 use crate::errors::AppError;
 use crate::services::archive::{extract_7z, extract_zip};
-use crate::services::path_util::{is_safe_id, resolve_upload_relative_path};
+use crate::services::path_util::{is_safe_id, resolve_upload_relative_path, MAX_ASSET_BYTES};
 use crate::services::storage::{ExtractedFile, get_unique_filename, is_3d_file, is_stl_file, primary_3d_index};
 use base64::{engine::general_purpose, Engine as _};
 use rusqlite::OptionalExtension;
@@ -37,8 +37,11 @@ pub async fn get_models(
     let mut params_list: Vec<String> = Vec::new();
 
     if let Some(ref s) = search {
-        where_clauses.push("(m.title LIKE ? OR m.description LIKE ?)".to_string());
-        let sp = format!("%{}%", s);
+        // Escape LIKE metacharacters so searching for "100%" or "a_b" matches
+        // literally instead of acting as a wildcard.
+        let escaped = s.replace('\\', "\\").replace('%', "\\%").replace('_', "\\_");
+        where_clauses.push("(m.title LIKE ? ESCAPE '\\' OR m.description LIKE ? ESCAPE '\\')".to_string());
+        let sp = format!("%{}%", escaped);
         params_list.push(sp.clone());
         params_list.push(sp);
     }
@@ -92,7 +95,6 @@ pub async fn get_models(
                MAX(CASE WHEN f.is_primary_3d = 1 THEN f.original_name END) as primary_original_name,
                MAX(CASE WHEN f.is_primary_3d = 1 THEN f.mime_type END) as primary_mime_type,
                MAX(CASE WHEN f.is_primary_3d = 1 THEN f.file_size END) as primary_file_size,
-               MAX(CASE WHEN f.is_primary_3d = 1 THEN f.blob END) as primary_blob,
                MAX(CASE WHEN f.is_primary_3d = 1 THEN f.file_path END) as primary_file_path,
                EXISTS(SELECT 1 FROM favorites fav WHERE fav.user_id = ? AND fav.model_id = m.id) as is_favorited
         FROM models m
@@ -117,7 +119,12 @@ pub async fn get_models(
     let mut stmt = conn.prepare(&select_sql).map_err(|e| AppError::from(e.to_string()))?;
     let rows = stmt.query_map(rusqlite::params_from_iter(all_params.iter()), |row| {
         let tags_str: Option<String> = row.get(10)?;
-        let tags = tags_str.map(|s| s.split(',').map(|s| s.to_string()).collect()).unwrap_or_default();
+        // GROUP_CONCAT order is unspecified; sort so the tag list is stable.
+        let tags = tags_str.map(|s| {
+            let mut v: Vec<String> = s.split(',').map(|t| t.to_string()).collect();
+            v.sort();
+            v
+        }).unwrap_or_default();
 
         let primary_file = if let Some(id) = row.get::<_, Option<String>>(11)? {
             Some(ModelFile {
@@ -126,8 +133,7 @@ pub async fn get_models(
                 original_name: row.get(13)?,
                 mime_type: row.get(14)?,
                 file_size: row.get(15)?,
-                blob: row.get::<_, Option<String>>(16)?, // Pre-fetched base64 blob
-                file_path: row.get(17)?,
+                file_path: row.get(16)?,
                 is_primary_3d: 1,
             })
         } else {
@@ -147,7 +153,7 @@ pub async fn get_models(
             files_count: row.get(9)?,
             tags,
             primary_file,
-            is_favorited: row.get(18)?,
+            is_favorited: row.get(17)?,
         })
     }).map_err(|e| AppError::from(e.to_string()))?;
 
@@ -197,19 +203,17 @@ pub async fn get_model_detail(
         .collect();
 
     // Files
-    let files: Vec<ModelFile> = conn.prepare("SELECT id, filename, original_name, mime_type, file_size, blob, file_path, is_primary_3d FROM files WHERE model_id = ?")
+    let files: Vec<ModelFile> = conn.prepare("SELECT id, filename, original_name, mime_type, file_size, file_path, is_primary_3d FROM files WHERE model_id = ?")
         .map_err(|e| AppError::from(e.to_string()))?
         .query_map(rusqlite::params![&id], |row| {
-            let blob: Option<String> = row.get::<_, Option<String>>(5).unwrap_or_default(); // Pre-fetched base64 blob (col index 5)
             Ok(ModelFile {
                 id: row.get(0)?,
                 filename: row.get(1)?,
                 original_name: row.get(2)?,
                 mime_type: row.get(3)?,
                 file_size: row.get(4)?,
-                blob,
-                file_path: row.get(6)?,
-                is_primary_3d: row.get::<_, i32>(7)?,
+                file_path: row.get(5)?,
+                is_primary_3d: row.get::<_, i32>(6)?,
             })
         })
         .map_err(|e| AppError::from(e.to_string()))?
@@ -524,6 +528,16 @@ pub async fn update_model(
     // tag failure left the title changed and the model with no tags at all.
     let tx = conn.transaction().map_err(|e| AppError::from(e.to_string()))?;
 
+    // Fail loudly on a nonexistent id instead of silently succeeding.
+    let exists: Option<String> = tx.query_row(
+        "SELECT id FROM models WHERE id = ?1",
+        rusqlite::params![&id],
+        |row| row.get(0),
+    ).optional().map_err(|e| AppError::from(e.to_string()))?;
+    if exists.is_none() {
+        return Err(AppError::from("Model not found".to_string()));
+    }
+
     if let Some(t) = title {
         tx.execute("UPDATE models SET title = ?, updated_at = ? WHERE id = ?", rusqlite::params![&t, &now, &id]).map_err(|e| AppError::from(e.to_string()))?;
     }
@@ -652,7 +666,6 @@ pub async fn add_model_files(
                 filename: file.filename.clone(),
                 original_name: file.filename.clone(),
                 mime_type,
-                blob: None, // Will be populated by subsequent read_file call if needed
                 file_size: file.size,
                 file_path: public_path,
                 is_primary_3d: 0,
@@ -784,8 +797,8 @@ pub async fn delete_model(app: AppHandle, id: String) -> Result<(), AppError> {
 
 #[tauri::command]
 pub async fn delete_model_file(app: AppHandle, model_id: String, file_id: String) -> Result<(), AppError> {
-    let conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
-    
+    let mut conn = get_db_connection(&app).map_err(|e| AppError::from(e.to_string()))?;
+
     // Get the file to delete
     let file = conn.query_row(
         "SELECT file_path, is_primary_3d, original_name FROM files WHERE id = ? AND model_id = ?",
@@ -798,50 +811,62 @@ pub async fn delete_model_file(app: AppHandle, model_id: String, file_id: String
             ))
         },
     ).map_err(|e| AppError::from(e.to_string()))?;
-    
-    // Delete physical file from disk
+
+    // Resolve the physical path through the shared containment check.
     let app_data_dir = app.path().app_data_dir().map_err(|e| AppError::from(e.to_string()))?;
     let uploads_dir = app_data_dir.join("uploads");
-    // The path comes from the DB (and a restored backup is trusted input only
-    // after validation), so run it through the same canonical containment
-    // check as every other file access instead of a raw string prefix strip.
     let full_path = resolve_upload_relative_path(&file.0, &uploads_dir)?;
 
-    if full_path.is_file() {
-        fs::remove_file(&full_path).map_err(|e| AppError::from(e.to_string()))?;
-    }
-    
-    // Delete database record
-    conn.execute("DELETE FROM files WHERE id = ?", rusqlite::params![&file_id]).map_err(|e| AppError::from(e.to_string()))?;
-    
-    // If this was the primary 3D file, select a new primary from remaining files
-    if file.1 == 1 {
-        let remaining = conn.query_row(
-            "SELECT id, file_size, original_name, file_path FROM files WHERE model_id = ? AND is_primary_3d = 0 AND (lower(original_name) LIKE '%.stl' OR lower(original_name) LIKE '%.3mf' OR lower(original_name) LIKE '%.obj') ORDER BY file_size DESC LIMIT 1",
-            rusqlite::params![&model_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,  // id
-                    row.get::<_, i64>(1)?,     // file_size
-                    row.get::<_, String>(2)?,  // original_name
-                    row.get::<_, String>(3)?,  // file_path
-                ))
-            },
-        ).optional().map_err(|e| AppError::from(e.to_string()))?;
-        
-        if let Some(rem) = remaining {
-            conn.execute("UPDATE files SET is_primary_3d = 1 WHERE id = ?", rusqlite::params![&rem.0]).map_err(|e| AppError::from(e.to_string()))?;
-            
-            // Re-queue thumbnail render for the new primary 3D file
-            // Note: In Tauri, thumbnail generation is handled differently (client-side)
-            // The frontend will re-render the thumbnail when needed
-        } else {
-            // No remaining 3D files - update thumbnail status
-            let now = chrono::Utc::now().to_rfc3339();
-            conn.execute("UPDATE models SET thumbnail_status = 'failed', updated_at = ? WHERE id = ?", rusqlite::params![&now, &model_id]).map_err(|e| AppError::from(e.to_string()))?;
+    // All DB mutations in one transaction: delete the row, and if it was the
+    // primary 3D file, promote a replacement. A failure at any step rolls the
+    // whole thing back, so the DB never disagrees with the disk.
+    let tx_result = (|| -> Result<(), AppError> {
+        let tx = conn.transaction().map_err(|e| AppError::from(e.to_string()))?;
+        tx.execute("DELETE FROM files WHERE id = ?", rusqlite::params![&file_id])
+            .map_err(|e| AppError::from(e.to_string()))?;
+
+        if file.1 == 1 {
+            // Same rule as add_model_files: prefer an STL when one remains,
+            // otherwise the first 3D file. The old LIKE query picked by size
+            // and could displace a small STL with a large OBJ.
+            let remaining = tx.query_row(
+                "SELECT id FROM files WHERE model_id = ? AND is_primary_3d = 0 AND (lower(original_name) LIKE '%.stl' OR lower(original_name) LIKE '%.3mf' OR lower(original_name) LIKE '%.obj') ORDER BY CASE WHEN lower(original_name) LIKE '%.stl' THEN 0 ELSE 1 END, created_at LIMIT 1",
+                rusqlite::params![&model_id],
+                |row| row.get::<_, String>(0),
+            ).optional().map_err(|e| AppError::from(e.to_string()))?;
+
+            match remaining {
+                Some(rem_id) => {
+                    tx.execute("UPDATE files SET is_primary_3d = 1 WHERE id = ?", rusqlite::params![&rem_id])
+                        .map_err(|e| AppError::from(e.to_string()))?;
+                }
+                None => {
+                    // No remaining 3D files — mark the model's thumbnail failed.
+                    let now = chrono::Utc::now().to_rfc3339();
+                    tx.execute("UPDATE models SET thumbnail_status = 'failed', updated_at = ? WHERE id = ?", rusqlite::params![&now, &model_id])
+                        .map_err(|e| AppError::from(e.to_string()))?;
+                }
+            }
         }
+
+        tx.commit().map_err(|e| AppError::from(e.to_string()))
+    })();
+
+    if tx_result.is_err() {
+        return tx_result;
     }
-    
+
+    // DB committed; now safe to remove the physical file. If this fails the
+    // DB row is already gone — a stale file on disk is harmless (nothing
+    // references it), whereas the reverse would leave a row pointing at a
+    // missing file.
+    if full_path.is_file() {
+        // The DB row is already committed as deleted; a stale file on disk is
+        // harmless (nothing references it), so a failed delete here must not
+        // turn a successful operation into an error.
+        let _ = fs::remove_file(&full_path);
+    }
+
     Ok(())
 }
 
@@ -880,6 +905,18 @@ pub async fn read_file(app: AppHandle, path: String) -> Result<tauri::ipc::Respo
 
     if !canonical_file.is_file() {
         return Err(AppError::from("Access denied".to_string()));
+    }
+
+    // Bound per-request memory before reading: the IPC response hands the
+    // whole body to the webview in one piece, so an oversized file would
+    // load entirely into RAM. Same cap the asset protocol uses.
+    let meta = fs::metadata(&canonical_file).map_err(|e| AppError::from(e.to_string()))?;
+    if meta.len() > MAX_ASSET_BYTES {
+        return Err(AppError::from(format!(
+            "File too large to read ({} bytes, limit {} bytes)",
+            meta.len(),
+            MAX_ASSET_BYTES
+        )));
     }
 
     let content = fs::read(&canonical_file).map_err(|e| AppError::from(e.to_string()))?;
@@ -941,10 +978,15 @@ pub async fn save_thumbnail(app: AppHandle, id: String, image_base64: String) ->
 
     // Update model
     let now = chrono::Utc::now().to_rfc3339();
-    conn.execute(
+    let rows = conn.execute(
         "UPDATE models SET thumbnail_path = ?, thumbnail_status = 'completed', updated_at = ? WHERE id = ?",
         rusqlite::params![&public_path, &now, &id],
     ).map_err(|e| AppError::from(e.to_string()))?;
+    if rows == 0 {
+        // No such model: don't leave an orphaned thumbnail file behind.
+        let _ = fs::remove_file(&thumbnail_path);
+        return Err(AppError::from("Model not found".to_string()));
+    }
 
     Ok(public_path)
 }
